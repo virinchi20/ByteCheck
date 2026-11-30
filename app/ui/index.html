@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ByteCheck</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" class="brand-mark" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.5 8 11 4.6-1.5 8-6 8-11V5l-8-3Z"/><path d="m8.5 12 2.5 2.5 5-5" class="tick"/></svg>
+      <span>ByteCheck</span>
+    </div>
+    <nav>
+      <button class="nav-item active" data-view="scan">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>Scan
+      </button>
+      <button class="nav-item" data-view="results">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Results<span class="nav-badge" id="nav-results"></span>
+      </button>
+      <button class="nav-item" data-view="quarantine">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6v6H9z"/></svg>Quarantine<span class="nav-badge muted" id="nav-quarantine"></span>
+      </button>
+      <button class="nav-item" data-view="settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings
+      </button>
+    </nav>
+    <div class="sidebar-foot" id="elevation"></div>
+  </aside>
+
+  <main>
+    <!-- ============================== SCAN ============================== -->
+    <section class="view active" id="view-scan">
+      <header class="view-head">
+        <div>
+          <h1>Scan this PC</h1>
+          <p class="sub">Find malware, suspicious programs, startup items, junk files and duplicates. Nothing is removed until you choose to.</p>
+        </div>
+      </header>
+
+      <div id="scan-setup">
+        <div class="modes" role="radiogroup" aria-label="Scan type">
+          <label class="mode-card">
+            <input type="radio" name="mode" value="quick" checked>
+            <div class="mode-body">
+              <span class="mode-title">Quick scan</span>
+              <span class="mode-desc">Downloads, Desktop, Documents, AppData, temp folders, startup items and installed programs. Usually a few minutes.</span>
+            </div>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="mode" value="full">
+            <div class="mode-body">
+              <span class="mode-title">Full scan</span>
+              <span class="mode-desc">Every file on every internal drive, including hidden and system files. Can take an hour or more on large disks.</span>
+            </div>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="mode" value="custom">
+            <div class="mode-body">
+              <span class="mode-title">Choose folders</span>
+              <span class="mode-desc">Only the folders you pick. Also looks for duplicate and very large files.</span>
+            </div>
+          </label>
+        </div>
+
+        <div class="panel" id="custom-panel" hidden>
+          <div class="panel-head">
+            <h3>Folders to scan</h3>
+            <div class="row gap">
+              <button class="btn" id="add-folder">Add folder&hellip;</button>
+              <button class="btn ghost" id="add-test" title="Creates a folder with two harmless files that ByteCheck will flag, so you can try quarantine and restore safely">Create test folder</button>
+            </div>
+          </div>
+          <ul class="folder-list" id="folder-list"></ul>
+        </div>
+
+        <details class="panel options">
+          <summary>What to look for</summary>
+          <div class="option-grid">
+            <label class="check"><input type="checkbox" id="opt-threats"><span><b>Malware and suspicious files</b><small>Known-malware fingerprints, YARA pattern rules and behaviour heuristics</small></span></label>
+            <label class="check"><input type="checkbox" id="opt-streams"><span><b>Hidden data streams</b><small>Programs hidden inside other files' alternate data streams</small></span></label>
+            <label class="check"><input type="checkbox" id="opt-startup"><span><b>Startup items</b><small>Programs that launch at sign-in, services and sign-in hijacks</small></span></label>
+            <label class="check"><input type="checkbox" id="opt-programs"><span><b>Installed programs</b><small>Everything installed, with possibly-unwanted software flagged</small></span></label>
+            <label class="check"><input type="checkbox" id="opt-junk"><span><b>Junk files</b><small>Temp files, browser caches, crash dumps, old installers</small></span></label>
+            <label class="check"><input type="checkbox" id="opt-duplicates"><span><b>Duplicate files</b><small>Identical copies of files 1&nbsp;MB or larger</small></span></label>
+            <label class="check"><input type="checkbox" id="opt-large"><span><b>Large files</b><small>Files larger than <input type="number" id="opt-large-mb" min="50" step="50" value="1024" class="inline-num"> MB</small></span></label>
+          </div>
+          <p class="hint">Hidden files are always included. Cloud-only OneDrive files are listed but not downloaded for inspection.</p>
+        </details>
+
+        <div class="start-row">
+          <button class="btn primary big" id="start-scan">Start scan</button>
+          <span class="hint" id="scan-hint"></span>
+        </div>
+      </div>
+
+      <div class="panel progress-panel" id="scan-progress" hidden>
+        <div class="progress-top">
+          <div>
+            <div class="phase" id="p-phase">Preparing&hellip;</div>
+            <div class="current" id="p-current"></div>
+          </div>
+          <button class="btn" id="cancel-scan">Cancel</button>
+        </div>
+        <div class="bar"><div class="bar-fill"></div></div>
+        <div class="stats">
+          <div><span id="p-files">0</span><label>files checked</label></div>
+          <div><span id="p-content">0</span><label>inspected in depth</label></div>
+          <div><span id="p-findings">0</span><label>findings so far</label></div>
+          <div><span id="p-elapsed">0:00</span><label>elapsed</label></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== RESULTS ============================== -->
+    <section class="view" id="view-results">
+      <header class="view-head">
+        <div>
+          <h1>Results</h1>
+          <p class="sub" id="results-meta">Run a scan to see results here.</p>
+        </div>
+        <div class="row gap">
+          <button class="btn" id="export-report" disabled>Export report</button>
+          <button class="btn primary" id="scan-again">New scan</button>
+        </div>
+      </header>
+
+      <div class="notice" id="results-notice" hidden></div>
+      <div class="summary" id="summary"></div>
+
+      <div class="results-body" id="results-body" hidden>
+        <div class="list-pane">
+          <div class="list-tools">
+            <input type="search" id="filter" placeholder="Filter by name, path or publisher">
+            <label class="check small" id="flagged-wrap"><input type="checkbox" id="flagged-only"><span>Flagged only</span></label>
+          </div>
+          <div class="bulk" id="bulk" hidden></div>
+          <div class="list" id="finding-list" role="listbox" aria-label="Findings"></div>
+        </div>
+        <div class="detail-pane" id="detail"></div>
+      </div>
+    </section>
+
+    <!-- ============================== QUARANTINE ============================== -->
+    <section class="view" id="view-quarantine">
+      <header class="view-head">
+        <div>
+          <h1>Quarantine</h1>
+          <p class="sub">Items moved here are disabled but can be restored exactly as they were. Startup entries you removed are kept here too.</p>
+        </div>
+        <button class="btn" id="open-quarantine-folder">Open folder</button>
+      </header>
+      <div id="quarantine-list" class="table-list"></div>
+    </section>
+
+    <!-- ============================== SETTINGS ============================== -->
+    <section class="view" id="view-settings">
+      <header class="view-head">
+        <div>
+          <h1>Settings</h1>
+          <p class="sub">Detection content, ignored items and data folders.</p>
+        </div>
+      </header>
+      <div class="settings-grid">
+        <div class="panel">
+          <h3>Detection engine</h3>
+          <dl class="facts" id="engine-facts"></dl>
+          <div class="warnings" id="engine-warnings"></div>
+          <div class="row gap wrap">
+            <button class="btn" data-open="rules">Open YARA rules folder</button>
+            <button class="btn" data-open="hashes">Open hash lists folder</button>
+            <button class="btn primary" id="reload-rules">Reload rules</button>
+          </div>
+          <p class="hint">Add <code>.yar</code> files (for example a community rule set) to the rules folder, and SHA-256 lists (<code>.txt</code> or <code>.csv</code>, such as MalwareBazaar exports) to the hash lists folder, then reload.</p>
+        </div>
+        <div class="panel">
+          <h3>Ignored items</h3>
+          <p class="hint">Items you chose to ignore are hidden from future scans in that category only. A file you ignored as suspicious still appears if it later matches known malware.</p>
+          <div id="ignored-list" class="table-list compact"></div>
+        </div>
+        <div class="panel">
+          <h3>About</h3>
+          <p>ByteCheck <span id="about-version"></span>. It complements your antivirus and does not replace it: real-time protection still matters. Use <b>Check with Defender</b> on any finding for a second opinion.</p>
+          <p class="hint">Nothing is sent over the network. Scans, explanations and quarantine all stay on this PC.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-backdrop" id="modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <h2 id="modal-title"></h2>
+    <div id="modal-body"></div>
+    <div class="modal-actions">
+      <button class="btn" id="modal-cancel">Cancel</button>
+      <button class="btn primary" id="modal-ok">OK</button>
+    </div>
+  </div>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

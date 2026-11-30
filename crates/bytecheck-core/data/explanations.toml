@@ -1,0 +1,260 @@
+# Plain-language explanations shown next to every finding.
+# Keys are rule ids; lookup falls back to the parent id (yara.builtin.X -> yara.builtin -> yara).
+# Keep the wording factual: say what we know, what we infer, and what removing it costs.
+
+# ---------------------------------------------------------------- threats
+
+[rules."hash.known_malware"]
+summary = "This file is byte-for-byte identical to a sample listed in a known-malware hash database."
+why_flagged = "Its SHA-256 fingerprint matches an entry in a hash list loaded by ByteCheck. A hash match is exact: it is the same file that was previously identified as malicious, not a look-alike."
+if_kept = "If it runs, it can do whatever that malware sample was built to do: steal passwords, encrypt files, or give someone remote control of this PC. Even unopened, it can be run by accident later."
+if_removed = "Nothing legitimate should depend on it. The only way this is a mistake is if the hash list itself contains an error, which is rare for curated lists."
+recommendation = "Quarantine it. Then run a full Microsoft Defender scan and change passwords you used on this PC if the file was ever run."
+
+[rules."yara"]
+summary = "The file's contents match a YARA pattern rule. YARA rules describe code, strings, or structure seen in malware families or attack tools."
+why_flagged = "The rule named in the evidence matched. Rules differ in precision: some match a specific malware family, others match general techniques that legitimate software occasionally uses."
+if_kept = "Depends on the rule. For family-specific rules, the risk is the same as known malware. For technique rules, it may be a legitimate admin or developer tool."
+if_removed = "If the match is a false positive, the program that owns this file may stop working. Quarantine keeps a restorable copy."
+recommendation = "Read the rule description in the evidence. Use 'Check with Defender' for a second opinion. Quarantine if you do not recognise the file."
+
+[rules."yara.builtin.ByteCheck_Test_Marker"]
+summary = "A harmless test file containing the ByteCheck test marker string."
+why_flagged = "You (or the test suite) created this file to confirm the scanner and actions work end to end."
+if_kept = "No risk. It is a text file with a marker string."
+if_removed = "No effect."
+recommendation = "Use it to try out quarantine and restore, then delete it."
+
+# ---------------------------------------------------------------- heuristics
+
+[rules."heur.suspicious_executable"]
+summary = "A program file with several traits commonly seen in malware droppers."
+why_flagged = "ByteCheck adds up independent warning signs (where it lives, whether it is hidden, whether it is digitally signed, whether its code looks packed). Each sign alone is common; the combination listed in the evidence is not."
+if_kept = "If malicious, it may already be running or set to run later. If legitimate, nothing happens."
+if_removed = "Some small free tools and in-house programs are unsigned and live in unusual folders. Removing one breaks that tool only."
+recommendation = "Check who made it (company name and download source in the details). If you do not recognise it, quarantine it; you can restore it later."
+
+[rules."heur.suspicious_script"]
+summary = "A script file (PowerShell, VBScript, JScript, batch, HTA) in a place where scripts are commonly used to start malware."
+why_flagged = "Scripts in Startup folders, temp folders, or with hidden attributes are a common way malware survives a reboot. The exact reasons are in the evidence."
+if_kept = "If malicious, it runs every time its trigger fires, often at sign-in."
+if_removed = "If it was a script you or your IT department set up, that automation stops."
+recommendation = "Open it in Notepad (do not double-click it) to read what it does. Quarantine it if you did not create it."
+
+[rules."heur.double_extension"]
+summary = "The file name has two extensions, like 'invoice.pdf.exe'. Windows hides the last one by default, so it looks like a document but is a program."
+why_flagged = "This naming trick exists almost exclusively to fool people into running programs. Legitimate software does not need it."
+if_kept = "Someone may double-click it expecting a document and run a program instead."
+if_removed = "Very unlikely to break anything."
+recommendation = "Quarantine it."
+
+[rules."heur.rtlo"]
+summary = "The file name contains an invisible right-to-left override character that makes the name display backwards, e.g. 'photo[RLO]gpj.exe' shows as 'photoexe.jpg'."
+why_flagged = "This Unicode trick has no legitimate use in file names and is a well-known way to disguise programs."
+if_kept = "High chance someone runs it believing it is an image or document."
+if_removed = "Will not break anything legitimate."
+recommendation = "Quarantine it."
+
+[rules."heur.extension_mismatch"]
+summary = "The file is named like a document, image or media file, but its contents are a Windows program."
+why_flagged = "The first bytes of the file are a Windows executable header ('MZ') while the extension claims otherwise. Files disguised this way are often launched by another script."
+if_kept = "A companion script or shortcut can run it despite its harmless-looking name."
+if_removed = "Rarely breaks anything. A few games and installers store program parts under odd names; those live in their install folders."
+recommendation = "Quarantine it unless it sits inside a program you trust."
+
+[rules."heur.masquerade"]
+summary = "A program named after a core Windows component (like svchost.exe or lsass.exe) located outside the Windows folder."
+why_flagged = "Genuine copies of these files live only in C:\\Windows. Malware copies the names so it blends into Task Manager."
+if_kept = "If malicious, it runs disguised as a system process."
+if_removed = "The real Windows files are not touched; ByteCheck never offers to remove files inside the Windows folder."
+recommendation = "Quarantine it, then run a full Microsoft Defender scan."
+
+[rules."heur.invalid_signature"]
+summary = "The program carries a digital signature that no longer verifies: the file was modified after it was signed, or the certificate was revoked."
+why_flagged = "A broken signature means the file is not what its publisher shipped. Tampering with signed files is a known way to slip malicious code into trusted programs."
+if_kept = "The program may contain added code its publisher never wrote."
+if_removed = "The program it belongs to will need reinstalling from the publisher."
+recommendation = "Quarantine it and reinstall the program from the official source."
+
+[rules."heur.ads_executable"]
+summary = "A program or script hidden inside an NTFS alternate data stream, a secondary storage area attached to a file that Explorer never shows."
+why_flagged = "Alternate data streams normally hold small bits of metadata (like the 'downloaded from the internet' marker). Executable code in one is a classic hiding technique."
+if_kept = "The hidden code can be launched by a script or scheduled task without ever appearing as a separate file."
+if_removed = "Quarantining the host file removes the hidden stream with it. The visible file goes too, so check whether you need it first."
+recommendation = "Quarantine the host file. If you need its visible contents, copy them out first (copying with Explorer drops alternate streams)."
+
+# ---------------------------------------------------------------- startup / persistence
+
+[rules."startup.entry"]
+summary = "A program that starts automatically when you sign in to Windows."
+why_flagged = "Listed so you can see everything that launches at startup. Nothing about this entry looked suspicious."
+if_kept = "It keeps starting at sign-in, using memory and slowing startup a little."
+if_removed = "The program itself stays installed; it just stops launching automatically. Chat apps, cloud sync and hardware utilities may stop working until opened manually."
+recommendation = "Remove entries for programs you do not need running all the time. The removal is backed up and can be restored from Quarantine."
+
+[rules."startup.suspicious"]
+summary = "An autostart entry with warning signs, such as a hidden window, an encoded command, or a program in a temp folder."
+why_flagged = "Malware needs to survive reboots, and Run keys and Startup folders are the simplest way. The specific warning signs are in the evidence."
+if_kept = "Whatever it launches runs every time you sign in."
+if_removed = "If it was legitimate, that program stops auto-starting. The entry is backed up and can be restored."
+recommendation = "Remove the entry and quarantine its target if you do not recognise it."
+
+[rules."startup.orphaned"]
+summary = "An autostart entry pointing to a program that no longer exists."
+why_flagged = "The target file is missing, usually because the program was uninstalled without cleaning up."
+if_kept = "Harmless, but Windows tries and fails to start it at every sign-in. A missing target can also be re-created by malware to hijack the entry."
+if_removed = "Nothing changes; the program is already gone."
+recommendation = "Remove the entry."
+
+[rules."startup.service_user_path"]
+summary = "A Windows service whose program lives in a user-writable folder (your profile, a temp folder, or Public)."
+why_flagged = "Services run with high privileges, so legitimate ones install under Program Files or Windows. A service binary somewhere any user can write is a common privilege-escalation and persistence technique."
+if_kept = "The program runs with system-level rights every boot."
+if_removed = "If it belongs to legitimate software installed per-user, that software may lose a background feature."
+recommendation = "Check with Defender and quarantine the service program if you do not recognise it. Removing service registrations needs administrator rights."
+
+[rules."startup.winlogon"]
+summary = "The Windows sign-in process has been configured to launch a different shell or extra program."
+why_flagged = "The Winlogon 'Shell' and 'Userinit' values should be explorer.exe and userinit.exe. Changes here run code at every sign-in for every user."
+if_kept = "The extra program runs at every sign-in."
+if_removed = "Restoring the defaults is safe on normal PCs. Kiosk or managed machines sometimes change these on purpose."
+recommendation = "Unless this is a kiosk or managed device, treat it as malicious: remove the entry and run a full Defender scan."
+
+[rules."startup.ifeo"]
+summary = "An 'Image File Execution Options' debugger is set for a program, so Windows starts a different program whenever this one is launched."
+why_flagged = "Developers and tools like Process Explorer use this legitimately, but malware uses it to hijack or block programs (for example, to stop security tools from opening)."
+if_kept = "Every launch of the named program is redirected."
+if_removed = "If you set this up on purpose, such as replacing Task Manager with Process Explorer, that redirection stops."
+recommendation = "Keep it only if you recognise the debugger program. Otherwise remove it (needs administrator rights)."
+
+# ---------------------------------------------------------------- programs
+
+[rules."program.installed"]
+summary = "Software installed on this PC."
+why_flagged = "Listed so you can review what is installed. Nothing about this program was flagged."
+if_kept = "No risk from keeping it beyond the disk space it uses."
+if_removed = "Anything that depends on it (plugins, other programs, file associations) stops working."
+recommendation = "Uninstall programs you no longer use. Fewer programs means fewer things to keep updated."
+
+[rules."program.pup_category"]
+summary = "Software in a category often bundled with free downloads: toolbars, 'PC optimizers', driver updaters, registry cleaners, coupon or search helpers."
+why_flagged = "Its name or publisher matches category keywords associated with potentially unwanted programs. This is a category match, not proof: some products in these categories are legitimate."
+if_kept = "These programs often show ads, change browser settings, run at startup, or nag for paid upgrades."
+if_removed = "Rarely affects anything else. Windows already handles drivers and registry maintenance itself."
+recommendation = "Uninstall it if you do not remember choosing to install it."
+
+[rules."program.no_publisher"]
+summary = "An installed program that does not say who made it."
+why_flagged = "Reputable installers record a publisher name. A missing publisher is a weak signal on its own, but worth a look."
+if_kept = "No direct risk if you know what it is."
+if_removed = "Whatever the program does stops working."
+recommendation = "Search for the program name. Uninstall it if you cannot identify it."
+
+[rules."program.orphaned"]
+summary = "An entry in the installed-programs list for software whose files are gone."
+why_flagged = "The uninstaller or install folder recorded for this entry does not exist anymore."
+if_kept = "Harmless clutter in Settings > Apps."
+if_removed = "Nothing; the program is already gone. The uninstall button may fail because the uninstaller is missing."
+recommendation = "Leave it, or reinstall and uninstall properly to clear it."
+
+# ---------------------------------------------------------------- junk
+
+[rules."junk"]
+summary = "Files Windows or your apps can recreate on demand."
+why_flagged = "They are caches, temporary files or logs that matched a known cleanup location."
+if_kept = "They only use disk space."
+if_removed = "Apps rebuild what they need. The first launch afterwards may be slightly slower."
+recommendation = "Clean them if you need the space. Files that are in use are skipped automatically."
+
+[rules."junk.temp.user"]
+summary = "Your personal temporary-files folder (%TEMP%)."
+why_flagged = "Installers and apps leave files here and rarely clean up. Only files older than the age limit are included, so files in use by running installers are left alone."
+if_kept = "They use disk space. Old temp folders are also a favourite spot for malware droppers."
+if_removed = "Safe. Programs recreate temp files when they need them."
+recommendation = "Clean."
+
+[rules."junk.temp.windows"]
+summary = "The Windows system temporary-files folder (C:\\Windows\\Temp)."
+why_flagged = "System components and installers leave files here. Only files older than the age limit are included."
+if_kept = "They use disk space."
+if_removed = "Safe. Cleaning this folder needs administrator rights; files that cannot be removed are skipped."
+recommendation = "Clean (run ByteCheck as administrator for full effect)."
+
+[rules."junk.browser"]
+summary = "Web browser cache: copies of web pages, images and scripts from sites you visited."
+why_flagged = "Browser caches grow to gigabytes and are rebuilt automatically."
+if_kept = "They use disk space. Pages you visit often load slightly faster."
+if_removed = "You stay signed in (cookies and passwords are not touched). Sites load a little slower the first time. Close the browser first, or files in use are skipped."
+recommendation = "Clean if you need space."
+
+[rules."junk.crash_dumps"]
+summary = "Memory snapshots saved when an app or Windows crashed."
+why_flagged = "They are only useful to developers diagnosing a specific crash and can be very large."
+if_kept = "They use disk space, and may contain fragments of whatever was in memory at the time (including private data)."
+if_removed = "You lose the ability to send these particular crash reports. Nothing else changes."
+recommendation = "Clean, unless a support team asked you for a crash dump."
+
+[rules."junk.error_reports"]
+summary = "Windows Error Reporting archives and queues."
+why_flagged = "Copies of error reports already sent (or never to be sent) to Microsoft."
+if_kept = "They use disk space."
+if_removed = "Safe."
+recommendation = "Clean."
+
+[rules."junk.thumbnail_cache"]
+summary = "Explorer's cache of picture and video thumbnails."
+why_flagged = "Rebuilt automatically when you browse folders."
+if_kept = "Folders with many pictures open a bit faster."
+if_removed = "Thumbnails regenerate the next time you open those folders. Explorer keeps the active cache locked, so some files will be skipped."
+recommendation = "Clean if thumbnails look wrong or you need space."
+
+[rules."junk.windows_update"]
+summary = "Windows Update's download cache."
+why_flagged = "Update packages that are already installed stay here."
+if_kept = "They use disk space."
+if_removed = "Safe once updates are installed. Needs administrator rights."
+recommendation = "Clean when no update is pending a restart."
+
+[rules."junk.dev_caches"]
+summary = "Package-manager caches (npm, pip, Yarn, NuGet)."
+why_flagged = "Copies of downloaded packages kept to speed up future installs."
+if_kept = "Faster reinstalls of the same packages."
+if_removed = "The next install of those packages downloads them again. Installed projects are not affected."
+recommendation = "Clean if you need the space."
+
+[rules."junk.old_installers"]
+summary = "Installer files (.exe, .msi) in your Downloads folder that are more than 30 days old."
+why_flagged = "Once software is installed, the installer is rarely needed again. Old installers are also a common place for bundled adware."
+if_kept = "They use disk space."
+if_removed = "If you need to reinstall, download a fresh (and newer) copy from the publisher. They go to the Recycle Bin, so you can undo this."
+recommendation = "Recycle the ones you recognise as already installed."
+
+[rules."junk.office_lock_files"]
+summary = "Leftover Office owner files (names starting with ~$) next to your documents."
+why_flagged = "Office creates these while a document is open and normally deletes them on close. Leftovers come from crashes."
+if_kept = "Harmless, tiny clutter."
+if_removed = "Safe when the matching document is closed."
+recommendation = "Clean."
+
+[rules."junk.memory_dumps"]
+summary = "Memory dump files (.dmp) older than a week outside the standard crash folders."
+why_flagged = "Dump files are diagnostic snapshots and are often large."
+if_kept = "They use disk space and can contain private data from memory."
+if_removed = "Only matters if you are debugging a crash with them. They go to the Recycle Bin."
+recommendation = "Clean unless you are investigating a crash."
+
+# ---------------------------------------------------------------- space
+
+[rules."duplicate.files"]
+summary = "Two or more files with exactly the same contents."
+why_flagged = "Their SHA-256 fingerprints match, so the copies are identical byte for byte, whatever their names."
+if_kept = "They use extra disk space."
+if_removed = "Remove copies, not the original. A program may expect a copy at a specific path, so be careful inside program folders. Removed copies go to the Recycle Bin."
+recommendation = "Keep the copy in the folder where you normally look for it, and recycle the rest."
+
+[rules."large.file"]
+summary = "A very large file."
+why_flagged = "Listed because large files are the quickest way to reclaim disk space. Size alone says nothing about safety."
+if_kept = "Uses disk space."
+if_removed = "Make sure you do not need it. Virtual machine disks, game data and video projects are often large and important."
+recommendation = "Review it. Recycle it only if you know what it is and no longer need it."

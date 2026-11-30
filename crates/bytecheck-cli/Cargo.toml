@@ -1,0 +1,22 @@
+[package]
+name = "bytecheck-cli"
+description = "ByteCheck command-line scanner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bytecheck"
+path = "src/main.rs"
+
+[features]
+default = ["yara"]
+yara = ["bytecheck-core/yara"]
+
+[dependencies]
+bytecheck-core = { path = "../bytecheck-core", default-features = false }
+anyhow.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.17"
+console = "0.15"

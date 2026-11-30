@@ -1,0 +1,41 @@
+[package]
+name = "bytecheck-core"
+description = "Scanning engine for ByteCheck: malware heuristics, YARA, junk detection, quarantine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["yara"]
+# YARA-X rule engine (pure Rust, but pulls in wasmtime: slower first build).
+yara = ["dep:yara-x"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+walkdir = "2"
+rayon = "1"
+sha2 = "0.10"
+hex = "0.4"
+globset = "0.4"
+toml = "0.8"
+dirs = "5"
+uuid = { version = "1", features = ["v4"] }
+trash = "5"
+yara-x = { version = "1", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"

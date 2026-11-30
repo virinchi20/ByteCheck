@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bytecheck-core",
+    "crates/bytecheck-cli",
+    "app/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+
+# Hashing and YARA scanning are hot paths; keep dev builds usable for real scans.
+[profile.dev.package."*"]
+opt-level = 2

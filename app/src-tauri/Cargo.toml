@@ -1,0 +1,26 @@
+[package]
+name = "bytecheck-app"
+description = "ByteCheck desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bytecheck-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+bytecheck-core = { path = "../../crates/bytecheck-core" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+
+[features]
+default = ["custom-protocol"]
+# Serve the UI from the embedded ../ui folder (no dev server, no Node.js needed).
+custom-protocol = ["tauri/custom-protocol"]

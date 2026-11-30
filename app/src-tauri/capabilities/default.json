@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Main window: core IPC and events only. File-system actions go through ByteCheck's own commands, which only act on scan results.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

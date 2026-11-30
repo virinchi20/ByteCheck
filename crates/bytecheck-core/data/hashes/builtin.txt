@@ -1,0 +1,8 @@
+# Built-in known-bad SHA-256 list.
+#
+# This ships deliberately small. Real coverage comes from lists you add to
+# %LOCALAPPDATA%\ByteCheck\hashes\ (any .txt or .csv; the first 64-hex token per line
+# is used), for example the MalwareBazaar SHA-256 exports from abuse.ch.
+#
+# EICAR anti-malware test file (68-byte standard string). Harmless by design.
+275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f
