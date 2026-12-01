@@ -37,6 +37,13 @@ pub fn test_marker() -> String {
 /// scan → quarantine → restore flow without real malware.
 pub fn write_test_file(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     std::fs::create_dir_all(dir)?;
+    // The folder sits in %TEMP%; another program could pre-create it as a link to
+    // somewhere sensitive. Refuse to write through it.
+    let is_link = std::fs::symlink_metadata(dir).map(|m| m.file_type().is_symlink()).unwrap_or(true);
+    if is_link {
+        return Err(std::io::Error::other(format!("{} is a link, not a folder; refusing to write there", dir.display())));
+    }
+    platform::verify_dir(dir).map_err(std::io::Error::other)?;
     let p = dir.join("bytecheck-test-file.ps1");
     std::fs::write(
         &p,

@@ -62,6 +62,12 @@ To check everything, click **Restart as administrator** in the bottom-left corne
 results page). Windows will ask you to confirm. Current results are not kept, so scan again
 afterwards.
 
+> **Before running as administrator,** move `bytecheck-app.exe` to a folder only administrators
+> can change, such as `C:\Program Files\ByteCheck\`. Elevating a program that sits in Downloads
+> lets anything able to replace it there run as administrator. As a precaution, an elevated
+> ByteCheck also won't start uninstallers of programs installed only for your account; uninstall
+> those from ByteCheck running normally. See [SECURITY.md](../SECURITY.md).
+
 ## 3. Choosing a scan
 
 ![The Scan page](images/scan.png)
@@ -161,7 +167,7 @@ Every action that changes something asks for confirmation first, and the dialog 
 | **Disable at startup** | Removes the startup entry (or sets a service to Disabled). The program stays installed | **Yes.** A backup is kept in Quarantine |
 | **Check with Defender** | Asks Microsoft Defender to scan this one file. Nothing is removed | Nothing to undo |
 | **Show in Explorer** | Opens File Explorer with the file selected | Nothing to undo |
-| **Ignore** | Hides this item from future scans in this category | **Yes.** Settings → Ignored items |
+| **Ignore** | Hides this item from future scans in this category. Not offered for Threats | **Yes.** Settings → Ignored items |
 
 **Which to choose:**
 
@@ -197,6 +203,11 @@ The **Quarantine** page lists everything ByteCheck has moved out of the way:
 first, so the restored file is identical to the original. Restore never overwrites: if a file
 with the same name now exists, move it away first.
 
+Because the quarantine folder is inside your profile, other programs could plant fake entries in
+it. ByteCheck therefore refuses to restore into protected places (such as the Windows folder) or
+through folder links, and only restores registry backups to the startup locations it changes
+itself. Check an entry's original location before restoring it.
+
 **Delete permanently** erases the quarantined copy for good.
 
 Quarantined files are stored scrambled, so they can't run by accident and your antivirus won't
@@ -205,8 +216,12 @@ keep re-detecting them. Alternate data streams attached to a file are not kept.
 ## 7. Ignoring false alarms
 
 Heuristics sometimes flag legitimate software, such as an unsigned in-house tool or an old
-utility. Click **Ignore** and ByteCheck stops showing that item **in that category**. A file you
-ignored as *Suspicious* will still appear if it ever matches *known malware*.
+utility. Click **Ignore** and ByteCheck stops showing that item **in that category**:
+
+- A file you ignored as *Suspicious* still appears if it ever matches *known malware*.
+- Known malware (the Threats category) can't be ignored at all.
+- If an ignored file's contents change, it is flagged again, so malware can't hide by swapping
+  itself in under a name you trusted.
 
 Review or undo ignores under **Settings → Ignored items**.
 
@@ -294,6 +309,11 @@ Press **Ctrl+C** during a scan to stop it cleanly and see partial results.
 The program that owns the file is running. Close it (check the system tray), or restart Windows
 and try again before opening anything. If it is malware that keeps itself running, use Microsoft
 Defender's offline scan.
+
+**"…a folder on its path was replaced by a link after the scan" / "is now a link".**
+Something changed the folder between the scan and your click, which is how an attacker would try
+to redirect a deletion. Nothing was changed. Run a new scan and try again. If it keeps happening
+for the same folder, treat that as suspicious.
 
 **"Access denied" / "run ByteCheck as administrator".**
 The item belongs to the whole machine (a service, `C:\Windows\Temp`, a machine-wide startup entry).

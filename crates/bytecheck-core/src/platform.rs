@@ -245,9 +245,13 @@ mod imp {
     }
 
     pub fn zone_info(path: &Path) -> Option<ZoneInfo> {
+        use std::io::Read;
         let mut s = path.as_os_str().to_os_string();
         s.push(":Zone.Identifier");
-        let text = std::fs::read_to_string(PathBuf::from(s)).ok()?;
+        // A real Zone.Identifier is a few hundred bytes; never let a crafted one exhaust memory.
+        let mut bytes = Vec::new();
+        std::fs::File::open(PathBuf::from(s)).ok()?.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
         let mut z = ZoneInfo::default();
         for line in text.lines() {
             let line = line.trim();
@@ -260,6 +264,183 @@ mod imp {
             }
         }
         Some(z)
+    }
+
+    /// Expand 8.3 short names (`C:\Users\JOHNSM~1`) so paths compare reliably.
+    pub fn long_path(path: &Path) -> PathBuf {
+        use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+        let w = wide(path.as_os_str());
+        let mut buf = vec![0u16; 1024];
+        for _ in 0..2 {
+            let n = unsafe { GetLongPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+            if n == 0 {
+                break;
+            }
+            if n < buf.len() {
+                return PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+            }
+            buf.resize(n + 1, 0);
+        }
+        path.to_path_buf()
+    }
+
+    /// `\\?\C:\x` → `C:\x`, `\\?\UNC\srv\share` → `\\srv\share`.
+    pub fn strip_verbatim(p: &Path) -> PathBuf {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{rest}"))
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            PathBuf::from(rest.to_string())
+        } else {
+            p.to_path_buf()
+        }
+    }
+
+    fn final_path(file: &std::fs::File) -> std::io::Result<PathBuf> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+        let h = file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        let mut buf = vec![0u16; 1024];
+        for _ in 0..2 {
+            let n = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+            if n == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if n < buf.len() {
+                return Ok(strip_verbatim(&PathBuf::from(String::from_utf16_lossy(&buf[..n]))));
+            }
+            buf.resize(n + 1, 0);
+        }
+        Err(std::io::Error::other("path too long"))
+    }
+
+    /// A file opened for removal, verified to be the file the scan saw.
+    ///
+    /// The handle is opened without following a link at the final component, its real
+    /// location is read back from the handle, and deletion happens through the same
+    /// handle. A folder on the way being swapped for a junction after the scan (the
+    /// classic way to turn a privileged clean-up into "delete any file") is detected,
+    /// and there is no window between the check and the delete.
+    pub struct RemovableFile {
+        file: std::fs::File,
+        pub real_path: PathBuf,
+        pub len: u64,
+    }
+
+    impl RemovableFile {
+        pub fn open(path: &Path, read: bool) -> Result<Self, String> {
+            use std::os::windows::fs::OpenOptionsExt;
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandleEx;
+            const DELETE: u32 = 0x0001_0000;
+            const SYNCHRONIZE: u32 = 0x0010_0000;
+            const FILE_READ_ATTRIBUTES: u32 = 0x80;
+            const GENERIC_READ: u32 = 0x8000_0000;
+            const FILE_SHARE_READ: u32 = 0x1;
+            const FILE_SHARE_DELETE: u32 = 0x4;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            const NAME_SURROGATE: u32 = 0x2000_0000;
+
+            let mut access = DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES;
+            if read {
+                access |= GENERIC_READ;
+            }
+            let file = std::fs::OpenOptions::new()
+                .access_mode(access)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+                .map_err(|e| crate::quarantine::friendly_io_error(&e))?;
+
+            #[repr(C)]
+            struct AttributeTag {
+                attributes: u32,
+                tag: u32,
+            }
+            let mut info = AttributeTag { attributes: 0, tag: 0 };
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+                    9, // FileAttributeTagInfo
+                    &mut info as *mut _ as *mut c_void,
+                    std::mem::size_of::<AttributeTag>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            if info.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                return Err("this is a folder, not a file".into());
+            }
+            // Symbolic links and junctions are name surrogates. Cloud placeholders are
+            // reparse points too, but deleting one is a normal cloud-file delete.
+            if info.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && info.tag & NAME_SURROGATE != 0 {
+                return Err("this item is now a link rather than a file; rescan and try again".into());
+            }
+
+            let real = final_path(&file).map_err(|e| e.to_string())?;
+            let expected = long_path(path);
+            if crate::util::norm(&real) != crate::util::norm(&expected) {
+                return Err(format!(
+                    "this file now resolves to {}, because a folder on its path was replaced by a link after the scan. \
+                     Nothing was changed; rescan and try again",
+                    real.display()
+                ));
+            }
+            if let Some(reason) = crate::locations::locations().protection_reason(&real) {
+                return Err(reason.into());
+            }
+            let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+            Ok(RemovableFile { file, real_path: real, len })
+        }
+
+        pub fn file(&mut self) -> &mut std::fs::File {
+            &mut self.file
+        }
+
+        /// Delete through the verified handle (also clears the read-only attribute).
+        pub fn delete(self) -> std::io::Result<()> {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle;
+            let h = self.file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+            const DELETE_FLAG: u32 = 0x1;
+            const POSIX_SEMANTICS: u32 = 0x2;
+            const IGNORE_READONLY: u32 = 0x10;
+            // FileDispositionInfoEx (Windows 10 1709+); POSIX semantics need NTFS.
+            for flags in [DELETE_FLAG | POSIX_SEMANTICS | IGNORE_READONLY, DELETE_FLAG | IGNORE_READONLY] {
+                let ok = unsafe {
+                    SetFileInformationByHandle(h, 21, &flags as *const u32 as *const c_void, std::mem::size_of::<u32>() as u32)
+                };
+                if ok != 0 {
+                    drop(self.file);
+                    return Ok(());
+                }
+            }
+            // Legacy FileDispositionInfo (fails on read-only files).
+            let delete: u8 = 1;
+            let ok = unsafe { SetFileInformationByHandle(h, 4, &delete as *const u8 as *const c_void, 1) };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            drop(self.file);
+            Ok(())
+        }
+    }
+
+    /// Before writing into `dir` (restore): it must not lead through a link to
+    /// somewhere else, and its real location must not be protected.
+    pub fn verify_dir(dir: &Path) -> Result<(), String> {
+        let real = std::fs::canonicalize(dir).map_err(|e| crate::quarantine::friendly_io_error(&e))?;
+        let real = strip_verbatim(&real);
+        if crate::util::norm(&real) != crate::util::norm(&long_path(dir)) {
+            return Err(format!("{} leads to {} through a link; refusing to write there", dir.display(), real.display()));
+        }
+        if let Some(reason) = crate::locations::locations().protection_reason(&real.join("x")) {
+            return Err(reason.into());
+        }
+        Ok(())
     }
 
     /// Read the first `max` bytes of a named alternate stream.
@@ -361,6 +542,52 @@ mod imp {
     }
     pub fn relaunch_elevated(_args: &str) -> anyhow::Result<()> {
         anyhow::bail!("relaunching elevated is only supported on Windows")
+    }
+    pub fn long_path(path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
+    pub fn strip_verbatim(p: &Path) -> PathBuf {
+        p.to_path_buf()
+    }
+
+    /// Best-effort equivalent: refuse paths that resolve somewhere else.
+    pub struct RemovableFile {
+        file: std::fs::File,
+        pub real_path: PathBuf,
+        pub len: u64,
+    }
+
+    impl RemovableFile {
+        pub fn open(path: &Path, _read: bool) -> Result<Self, String> {
+            let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+            if !meta.is_file() {
+                return Err("not a regular file".into());
+            }
+            let real = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+            let parent = path.parent().and_then(|p| std::fs::canonicalize(p).ok());
+            if parent.map(|p| p.join(path.file_name().unwrap_or_default())) != Some(real.clone()) {
+                return Err(format!("this file now resolves to {}; rescan and try again", real.display()));
+            }
+            if let Some(reason) = crate::locations::locations().protection_reason(&real) {
+                return Err(reason.into());
+            }
+            let file = std::fs::File::open(&real).map_err(|e| e.to_string())?;
+            Ok(RemovableFile { file, real_path: real, len: meta.len() })
+        }
+        pub fn file(&mut self) -> &mut std::fs::File {
+            &mut self.file
+        }
+        pub fn delete(self) -> std::io::Result<()> {
+            std::fs::remove_file(&self.real_path)
+        }
+    }
+
+    pub fn verify_dir(dir: &Path) -> Result<(), String> {
+        let real = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+        if let Some(reason) = crate::locations::locations().protection_reason(&real.join("x")) {
+            return Err(reason.into());
+        }
+        Ok(())
     }
 }
 

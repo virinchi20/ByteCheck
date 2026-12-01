@@ -183,21 +183,17 @@ impl Quarantine {
         if let Some(reason) = locations().protection_reason(path) {
             bail!("refusing to quarantine {}: {reason}", path.display());
         }
-        let meta = fs::symlink_metadata(path).map_err(|e| anyhow::anyhow!("{}: {}", path.display(), friendly_io_error(&e)))?;
-        if meta.file_type().is_symlink() {
-            bail!("{} is a link, not a file; remove the link manually", path.display());
-        }
-        if !meta.is_file() {
-            bail!("{} is not a file", path.display());
-        }
+        // Read and delete through one verified handle, so a folder swapped for a link
+        // after the scan can't redirect what gets copied or deleted.
+        let mut source = crate::platform::RemovableFile::open(path, true)
+            .map_err(|why| anyhow::anyhow!("refusing to quarantine {}: {why}", path.display()))?;
 
         let id = uuid::Uuid::new_v4().to_string();
         let blob = self.blob_path(&id);
         let part = self.dir.join(format!("{id}.part"));
         let mut hasher = Sha256::new();
         let size = {
-            let src = File::open(path).map_err(|e| anyhow::anyhow!("{}: {}", path.display(), friendly_io_error(&e)))?;
-            let mut reader = BufReader::new(src);
+            let mut reader = BufReader::new(source.file());
             let out = File::create(&part)?;
             let mut writer = BufWriter::new(out);
             let n = xor_copy(&mut reader, &mut writer, Some(&mut hasher), true)?;
@@ -220,7 +216,7 @@ impl Quarantine {
         };
         self.write_meta(&entry)?;
 
-        if let Err(e) = remove_file_forcefully(path) {
+        if let Err(e) = source.delete() {
             let _ = fs::remove_file(&blob);
             let _ = fs::remove_file(self.meta_path(&id));
             bail!("could not remove {}: {}", path.display(), friendly_io_error(&e));
@@ -245,21 +241,34 @@ impl Quarantine {
     }
 
     /// Undo a quarantine. Never overwrites an existing file.
+    ///
+    /// Quarantine metadata lives in the user's profile, so any program running as the
+    /// user could plant an entry. Restores are therefore validated as if hostile: no
+    /// protected destinations, no writing through links, and registry restores only to
+    /// the exact autostart locations ByteCheck itself modifies.
     pub fn restore(&self, id: &str) -> Result<QuarantineEntry> {
         let entry = self.get(id)?;
         match entry.kind {
             QuarantineKind::File => {
                 let dest = entry.original_path.clone().context("entry has no original path")?;
-                if dest.exists() {
+                if !dest.is_absolute() {
+                    bail!("refusing to restore: the recorded location is not a full path");
+                }
+                if let Some(reason) = locations().protection_reason(&dest) {
+                    bail!("refusing to restore into {}: {reason}", dest.display());
+                }
+                if fs::symlink_metadata(&dest).is_ok() {
                     bail!("{} already exists; move it away first, then restore", dest.display());
                 }
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?;
-                }
+                let parent = dest.parent().context("restore location has no folder")?;
+                fs::create_dir_all(parent)?;
+                crate::platform::verify_dir(parent).map_err(|why| anyhow::anyhow!("refusing to restore: {why}"))?;
                 let mut reader = BufReader::new(File::open(self.blob_path(id))?);
                 let mut hasher = Sha256::new();
                 {
-                    let mut writer = BufWriter::new(File::create(&dest)?);
+                    // create_new: never follows or replaces something that appeared meanwhile.
+                    let out = fs::OpenOptions::new().write(true).create_new(true).open(&dest)?;
+                    let mut writer = BufWriter::new(out);
                     xor_copy(&mut reader, &mut writer, Some(&mut hasher), false)?;
                     writer.flush()?;
                 }
@@ -272,6 +281,14 @@ impl Quarantine {
             }
             QuarantineKind::RegistryValue => {
                 let b = entry.registry.clone().context("entry has no registry backup")?;
+                if !registry_restore_allowed(&b) {
+                    bail!(
+                        "refusing to restore {}\\{} [{}]: ByteCheck never changes that location, so this backup did not come from ByteCheck",
+                        b.hive,
+                        b.key,
+                        b.value
+                    );
+                }
                 restore_registry(&b)?;
             }
         }
@@ -286,6 +303,42 @@ impl Quarantine {
         fs::remove_file(self.meta_path(id))?;
         Ok(())
     }
+}
+
+/// The only registry locations ByteCheck ever changes (see `actions::remove_startup_entry`).
+/// A backup naming anything else was not written by ByteCheck and must not be restored.
+pub fn registry_restore_allowed(b: &RegistryBackup) -> bool {
+    let hive = b.hive.to_ascii_uppercase();
+    let key = b.key.to_ascii_lowercase().replace('/', "\\");
+    let value = b.value.to_ascii_lowercase();
+    let single = |prefix: &str| key.strip_prefix(prefix).map(|rest| !rest.is_empty() && !rest.contains('\\')).unwrap_or(false);
+    let is_string = b.data.is_some() && b.dword.is_none();
+    if hive != "HKCU" && hive != "HKLM" {
+        return false;
+    }
+
+    let run_keys = [
+        r"software\microsoft\windows\currentversion\run",
+        r"software\microsoft\windows\currentversion\runonce",
+        r"software\microsoft\windows\currentversion\policies\explorer\run",
+    ];
+    let run_keys_wow = [
+        r"software\wow6432node\microsoft\windows\currentversion\run",
+        r"software\wow6432node\microsoft\windows\currentversion\runonce",
+    ];
+    if run_keys.contains(&key.as_str()) || (hive == "HKLM" && run_keys_wow.contains(&key.as_str())) {
+        return is_string;
+    }
+    if key == r"software\microsoft\windows nt\currentversion\winlogon" {
+        return is_string && (value == "shell" || (hive == "HKLM" && value == "userinit"));
+    }
+    if hive == "HKLM" && single(r"software\microsoft\windows nt\currentversion\image file execution options\") {
+        return is_string && value == "debugger";
+    }
+    if hive == "HKLM" && single(r"system\currentcontrolset\services\") {
+        return value == "start" && b.data.is_none() && matches!(b.dword, Some(0..=4));
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -349,6 +402,87 @@ mod tests {
         fs::write(&f, b"two").unwrap();
         assert!(q.restore(&e.id).is_err());
         assert_eq!(fs::read(&f).unwrap(), b"two");
+    }
+
+    fn backup(hive: &str, key: &str, value: &str, data: Option<&str>, dword: Option<u32>) -> RegistryBackup {
+        RegistryBackup {
+            hive: hive.into(),
+            key: key.into(),
+            value: value.into(),
+            data: data.map(String::from),
+            dword,
+            expand: false,
+            overwritten: false,
+        }
+    }
+
+    #[test]
+    fn registry_restore_only_to_locations_bytecheck_changes() {
+        let run = r"Software\Microsoft\Windows\CurrentVersion\Run";
+        assert!(registry_restore_allowed(&backup("HKCU", run, "OneDrive", Some("x.exe"), None)));
+        assert!(registry_restore_allowed(&backup("HKLM", r"SYSTEM\CurrentControlSet\Services\Foo", "Start", None, Some(2))));
+        assert!(registry_restore_allowed(&backup(
+            "HKLM",
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe",
+            "Debugger",
+            Some("x"),
+            None
+        )));
+        // A planted backup aimed anywhere else is refused.
+        assert!(!registry_restore_allowed(&backup("HKLM", r"SYSTEM\CurrentControlSet\Services\Foo", "ImagePath", Some("evil.exe"), None)));
+        assert!(!registry_restore_allowed(&backup("HKLM", r"SYSTEM\CurrentControlSet\Services\Foo\Parameters", "Start", None, Some(2))));
+        assert!(!registry_restore_allowed(&backup("HKLM", r"SOFTWARE\Classes\exefile\shell\open\command", "", Some("evil"), None)));
+        assert!(!registry_restore_allowed(&backup("HKU", run, "x", Some("y"), None)));
+        assert!(!registry_restore_allowed(&backup("HKCU", run, "x", None, Some(1))));
+        assert!(!registry_restore_allowed(&backup("HKCU", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", "Userinit", Some("x"), None)));
+    }
+
+    #[test]
+    fn restore_refuses_planted_entry_targeting_windows_folder() {
+        let qdir = tempfile::tempdir().unwrap();
+        let q = Quarantine::open(qdir.path()).unwrap();
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        let entry = QuarantineEntry {
+            id: "00000000-0000-0000-0000-000000000001".into(),
+            kind: QuarantineKind::File,
+            original_path: Some(PathBuf::from(windir).join("System32").join("bytecheck-planted.dll")),
+            size: 1,
+            sha256: None,
+            quarantined_at: 0,
+            rule_id: "x".into(),
+            title: "Looks harmless".into(),
+            registry: None,
+        };
+        q.write_meta(&entry).unwrap();
+        fs::write(qdir.path().join(format!("{}.bin", entry.id)), b"x").unwrap();
+        let err = q.restore(&entry.id).unwrap_err().to_string();
+        assert!(err.contains("refusing to restore"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quarantine_refuses_file_reached_through_a_junction() {
+        // The attack: after the scan, a folder on the file's path is swapped for a junction
+        // pointing somewhere else, so deleting "the same path" would hit a different file.
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("victim.txt"), b"important").unwrap();
+        let link = root.path().join("swapped");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "could not create junction");
+
+        let qdir = tempfile::tempdir().unwrap();
+        let q = Quarantine::open(qdir.path()).unwrap();
+        let err = q.add_file(&link.join("victim.txt"), "r", "t").unwrap_err().to_string();
+        assert!(err.contains("link"), "{err}");
+        assert_eq!(fs::read(real.join("victim.txt")).unwrap(), b"important", "victim must be untouched");
+        let _ = fs::remove_dir(&link);
     }
 
     #[test]

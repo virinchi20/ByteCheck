@@ -2,6 +2,32 @@
 
 All notable changes to ByteCheck are recorded here.
 
+## 0.1.1 (2026-11-30): security hardening
+
+Fixes found in a security review after the repository was made public. All of them concern a
+program already running as you trying to misuse ByteCheck, especially when ByteCheck is run as
+administrator. See [SECURITY.md](SECURITY.md).
+
+- **Link-swap redirection (high):** Clean, Delete, Quarantine and Recycle could be redirected to
+  a different file if a folder on the path was replaced by a junction after the scan. Files are now
+  verified and deleted through one handle.
+- **DLL planting (high):** a DLL placed next to the `.exe` (for example `version.dll` in Downloads)
+  was loaded into ByteCheck. Binaries now load imported DLLs from System32 only, and the C
+  runtime is linked statically.
+- **Planted quarantine entries (high):** restoring a planted entry could write a file or registry
+  value anywhere. Restores now refuse protected locations and links, and registry restores are
+  limited to the autostart locations ByteCheck changes.
+- **WebView2 environment overrides (high):** environment variables could enable remote
+  debugging of the app. Release builds now ignore them.
+- **Rigged uninstallers (medium):** an elevated ByteCheck could launch a per-user uninstaller that
+  any program running as you can edit. It now refuses.
+- **Hiding via the ignore list (medium):** malware could add itself to the ignore list. Threats can
+  no longer be ignored, and ignored files reappear when their contents change.
+- **Memory exhaustion (low):** an oversized "downloaded from" (Zone.Identifier) stream could exhaust
+  memory. Reads are capped at 64 KB.
+- **Dependency:** `cookie` 0.18.2 → 0.18.3 (RUSTSEC-2026-0594; not exploitable on Windows).
+- Added `SECURITY.md` with a private reporting channel and the threat model.
+
 ## 0.1.0 (2026-11-30)
 
 First version.

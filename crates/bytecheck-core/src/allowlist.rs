@@ -2,6 +2,10 @@
 //!
 //! An ignore applies to one item *in one category*: ignoring a file flagged as
 //! Suspicious does not hide it if it later matches a known-malware hash (Threat).
+//!
+//! The list lives in the user's profile, where malware running as the user could add
+//! itself. So: Threats can never be hidden, and an ignored file stays ignored only while
+//! its contents (SHA-256) are unchanged.
 
 use std::path::PathBuf;
 
@@ -18,6 +22,9 @@ pub struct AllowEntry {
     pub category: Category,
     pub title: String,
     pub added_at: u64,
+    /// Fingerprint of the file when it was ignored; a changed file is flagged again.
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -66,17 +73,29 @@ impl Allowlist {
     }
 
     pub fn contains(&self, f: &Finding) -> bool {
+        if f.category == Category::Threat {
+            return false;
+        }
         let k = key_for(f);
-        self.entries.iter().any(|e| e.category == f.category && e.key == k)
+        self.entries.iter().any(|e| {
+            e.category == f.category
+                && e.key == k
+                && match (&e.sha256, &f.sha256) {
+                    (Some(ignored), Some(now)) => ignored.eq_ignore_ascii_case(now),
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                }
+        })
     }
 
     pub fn add(&mut self, f: &Finding) {
-        if !self.contains(f) {
+        if f.category != Category::Threat && !self.contains(f) {
             self.entries.push(AllowEntry {
                 key: key_for(f),
                 category: f.category,
                 title: f.title.clone(),
                 added_at: now_secs(),
+                sha256: f.sha256.clone(),
             });
         }
     }
@@ -85,5 +104,41 @@ impl Allowlist {
         let before = self.entries.len();
         self.entries.retain(|e| !(e.key == key && e.category == category));
         before != self.entries.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finding::Severity;
+
+    fn finding(cat: Category, sha: Option<&str>) -> Finding {
+        let mut f = Finding::new(cat, Severity::Medium, "r", "t").with_path("C:\\x\\a.exe");
+        f.sha256 = sha.map(String::from);
+        f
+    }
+
+    #[test]
+    fn threats_can_never_be_hidden() {
+        let mut a = Allowlist::default();
+        // Simulate malware writing its own entry into the user's allowlist.json.
+        a.entries.push(AllowEntry {
+            key: key_for(&finding(Category::Threat, None)),
+            category: Category::Threat,
+            title: "planted".into(),
+            added_at: 0,
+            sha256: None,
+        });
+        assert!(!a.contains(&finding(Category::Threat, Some("aa"))));
+        a.add(&finding(Category::Threat, Some("aa")));
+        assert_eq!(a.entries.len(), 1, "threats are not added");
+    }
+
+    #[test]
+    fn ignored_file_reappears_when_its_contents_change() {
+        let mut a = Allowlist::default();
+        a.add(&finding(Category::Suspicious, Some("aa")));
+        assert!(a.contains(&finding(Category::Suspicious, Some("AA"))));
+        assert!(!a.contains(&finding(Category::Suspicious, Some("bb"))), "swapped file must show again");
     }
 }

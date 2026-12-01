@@ -11,6 +11,18 @@
 Not needed: **Node.js/npm** (the UI has no build step) and **conda/Python** (nothing in
 ByteCheck uses Python).
 
+`.cargo/config.toml` adds two Windows linker settings to every build: a static C runtime, and
+`/DEPENDENTLOADFLAG:0x800` so imported DLLs load only from System32. Keep them; they stop DLL
+planting.
+
+Check dependencies for known vulnerabilities with:
+```
+cargo install cargo-audit --locked
+```
+```
+cargo audit
+```
+
 ```
 winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
@@ -144,9 +156,19 @@ don't match their own source. The test marker is likewise assembled at run time
 
 ### Safety rules for actions
 
+The threat model is in [SECURITY.md](../SECURITY.md): assume malware running as the same user
+will try to make an elevated ByteCheck act for it.
+
 - Front ends act on **finding IDs**, never on paths supplied by the UI. The Tauri commands
   re-read the finding from the stored report.
-- Every destructive action calls `Locations::protection_reason()` at the moment it runs.
+- **Delete and read files only through `platform::RemovableFile`.** It refuses paths that now
+  lead through a link and deletes through the verified handle. Never call `fs::remove_file`
+  on a scan result.
+- Every destructive action calls `Locations::protection_reason()` at the moment it runs,
+  on the real (resolved) path.
+- **Treat everything under `%LOCALAPPDATA%\ByteCheck` as untrusted input** (quarantine
+  metadata, the allowlist, user rules). Validate it before any privileged use. Registry
+  restores are limited by `quarantine::registry_restore_allowed()`.
 - Prefer reversible actions: Quarantine for threats, the Recycle Bin for user files. Permanent
   deletion is only for regenerable caches, or when the user picks it explicitly.
 - Registry changes store a backup in the quarantine before modifying anything, and discard that
@@ -184,8 +206,9 @@ set WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222
 target\debug\bytecheck-app.exe
 ```
 
-Then open `edge://inspect` in Edge, which discovers port 9222 by default. **Never ship or leave running a build with this variable set**:
-anything on the PC could then drive the app.
+Then open `edge://inspect` in Edge, which discovers port 9222 by default. This works with
+**debug builds only**: release builds clear all `WEBVIEW2_*` environment overrides at startup,
+so other programs can't switch remote debugging on (see [SECURITY.md](../SECURITY.md)).
 
 ## Testing notes
 

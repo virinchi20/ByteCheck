@@ -1,0 +1,12 @@
+# Build hardening for the Windows binaries.
+#
+# DEPENDENTLOADFLAG=0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): Windows resolves ByteCheck's
+# DLL imports (version.dll, wintrust.dll, ...) from System32 only, never from the folder
+# the .exe sits in. Without it, a DLL planted next to bytecheck.exe (e.g. in Downloads)
+# would run inside ByteCheck, with administrator rights if ByteCheck was elevated.
+#
+# crt-static: link the C runtime into the binary, so it doesn't need vcruntime140.dll
+# (which would otherwise also be searched for next to the .exe) and runs on PCs without
+# the Visual C++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]

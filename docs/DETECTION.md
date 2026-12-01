@@ -1,6 +1,6 @@
 # What ByteCheck detects, and how
 
-This is the exact logic in version 0.1.0, taken from the source code. If you change a rule, update
+This is the exact logic in version 0.1.1, taken from the source code. If you change a rule, update
 this page in the same commit.
 
 - [Which files are inspected](#which-files-are-inspected)

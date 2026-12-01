@@ -373,7 +373,28 @@ fn relaunch_as_admin(app: AppHandle) -> CmdResult<()> {
     Ok(())
 }
 
+/// WebView2 reads these from the environment, which any program running as the user can
+/// set. They can enable remote debugging (letting another process drive ByteCheck, with
+/// administrator rights if it was elevated) or load a different browser runtime.
+/// Release builds ignore them; debug builds keep them for development.
+#[cfg(not(debug_assertions))]
+const WEBVIEW2_OVERRIDES: &[&str] = &[
+    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+    "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+    "WEBVIEW2_USER_DATA_FOLDER",
+    "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE",
+    "WEBVIEW2_CHANNEL_SEARCH_KIND",
+    "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+    "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
+];
+
 fn main() {
+    #[cfg(not(debug_assertions))]
+    for var in WEBVIEW2_OVERRIDES {
+        // Runs before any other thread exists.
+        std::env::remove_var(var);
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())

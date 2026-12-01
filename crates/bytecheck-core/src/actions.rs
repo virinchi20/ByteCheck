@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::finding::{Finding, FindingStatus, StartupSource};
 use crate::locations::locations;
-use crate::platform;
-use crate::quarantine::{friendly_io_error, remove_file_forcefully, Quarantine};
+use crate::platform::{self, RemovableFile};
+use crate::quarantine::{friendly_io_error, Quarantine};
 use crate::util::{dir_prefix, human_bytes, norm};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -92,7 +92,15 @@ pub fn recycle(paths: &[PathBuf]) -> ActionOutcome {
             out.fail(p, reason.into());
             continue;
         }
-        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        // The Recycle Bin API works by path, so verify the path still leads to the file
+        // the scan saw (no folder swapped for a link) immediately before handing it over.
+        let size = match RemovableFile::open(p, false) {
+            Ok(f) => f.len,
+            Err(why) => {
+                out.fail(p, why);
+                continue;
+            }
+        };
         match trash::delete(p) {
             Ok(()) => {
                 out.succeeded += 1;
@@ -113,8 +121,16 @@ pub fn delete_permanently(paths: &[PathBuf], done: FindingStatus) -> ActionOutco
             out.fail(p, reason.into());
             continue;
         }
-        let size = std::fs::symlink_metadata(p).map(|m| m.len()).unwrap_or(0);
-        match remove_file_forcefully(p) {
+        // Verify and delete through one handle: no gap for a folder to be swapped for a link.
+        let file = match RemovableFile::open(p, false) {
+            Ok(f) => f,
+            Err(why) => {
+                out.fail(p, why);
+                continue;
+            }
+        };
+        let size = file.len;
+        match file.delete() {
             Ok(()) => {
                 out.succeeded += 1;
                 out.bytes += size;
@@ -231,6 +247,15 @@ pub fn verify_with_defender(_path: &Path) -> DefenderVerdict {
 #[cfg(windows)]
 pub fn uninstall(f: &Finding) -> Result<String> {
     let info = f.program.as_ref().context("not a program finding")?;
+    // Per-user uninstall entries live in HKCU, which any program running as you can edit.
+    // Launching one from an elevated ByteCheck would hand that command administrator rights.
+    if info.scope == "user" && platform::is_elevated() {
+        bail!(
+            "{} is installed for your account only. To keep its uninstaller from running with administrator rights, \
+             uninstall it from ByteCheck started normally (not as administrator) or from Windows Settings > Apps",
+            info.display_name
+        );
+    }
     let (prog, args) = crate::detectors::programs::uninstall_command(info).context("this program has no uninstaller registered")?;
     platform::shell_execute(&prog, &args, None)?;
     Ok(format!(

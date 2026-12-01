@@ -286,9 +286,14 @@ impl Finding {
         let mut a: Vec<ActionKind> = Vec::new();
         let rec;
         match self.category {
-            Category::Threat | Category::Suspicious => {
+            Category::Threat => {
+                // No Ignore: known malware can't be silenced (see allowlist.rs).
+                a.extend([Quarantine, VerifyDefender, OpenLocation, Delete]);
+                rec = Some(Quarantine);
+            }
+            Category::Suspicious => {
                 a.extend([Quarantine, VerifyDefender, OpenLocation, Delete, Ignore]);
-                rec = if self.category == Category::Threat || self.severity >= Severity::Medium {
+                rec = if self.severity >= Severity::Medium {
                     Some(Quarantine)
                 } else {
                     Some(VerifyDefender)

@@ -62,6 +62,7 @@ It creates two harmless files that ByteCheck flags, so you can practise quaranti
 | [User guide](docs/USER_GUIDE.md) | Using the app and CLI: scans, results, every action, quarantine, troubleshooting, privacy |
 | [What ByteCheck detects](docs/DETECTION.md) | The exact rules, scores and thresholds, and the known gaps |
 | [Developing ByteCheck](docs/DEVELOPMENT.md) | Building, architecture, conventions, adding detectors, the UI, testing |
+| [Security policy](SECURITY.md) | Reporting vulnerabilities privately, the threat model, safe use as administrator |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 
 ## How it's built
@@ -78,7 +79,7 @@ dependency.
 
 ## Status
 
-Version 0.1.0, Windows 11.
+Version 0.1.1, Windows 11.
 
 **Verified:**
 - 31 automated tests pass.
