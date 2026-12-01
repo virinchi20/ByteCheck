@@ -39,7 +39,7 @@ Last verified with Rust 1.100 and Visual Studio 2026 Community 18.12 on Windows 
 ## Build, test, run
 
 ```
-cargo test --workspace                        # all tests (about 30, a few seconds)
+cargo test --workspace                        # all tests (36, a few seconds)
 cargo run -p bytecheck-app                    # desktop app (debug)
 cargo run -p bytecheck-cli -- scan --explain  # CLI (debug)
 cargo build --release                         # both, optimised, into target\release

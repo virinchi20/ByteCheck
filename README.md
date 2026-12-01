@@ -82,7 +82,7 @@ dependency.
 Version 0.1.1, Windows 11.
 
 **Verified:**
-- 31 automated tests pass.
+- 36 automated tests pass.
 - On a real machine: a Quick scan of 92,000 files in about 50 seconds, with no false-positive
   threats.
 - The scan → quarantine → restore flow in the app.
