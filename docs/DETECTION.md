@@ -1,6 +1,6 @@
 # What ByteCheck detects, and how
 
-This is the exact logic in version 0.1.1, taken from the source code. If you change a rule, update
+This is the exact logic in version 0.2.0, taken from the source code. If you change a rule, update
 this page in the same commit.
 
 - [Which files are inspected](#which-files-are-inspected)
@@ -11,6 +11,7 @@ this page in the same commit.
 - [Junk files](#junk-files)
 - [Duplicates and large files](#duplicates-and-large-files)
 - [What is never touched](#what-is-never-touched)
+- [Code libraries](#code-libraries)
 - [Known gaps](#known-gaps)
 
 ## Which files are inspected
@@ -225,6 +226,72 @@ Files that are in use are skipped during cleaning. Folders left empty inside tem
   ByteCheck itself. For flagged files in these places, ByteCheck offers only
   **Check with Defender**, **Show in Explorer** and **Ignore**.
 
+## Code libraries
+
+The library check (`crates/bytecheck-deps`) is separate from the file scan. It doesn't open the
+installed packages; it compares the exact versions in lockfiles and Python environments with
+[OSV.dev](https://osv.dev).
+
+**Discovery.** ByteCheck walks the chosen folder (links aren't followed; at most 40 levels deep;
+files over 64 MB are skipped). It skips `node_modules`, `.git`, `target`, `__pycache__`, `.tox`
+and similar folders, and reads the formats listed in the
+[user guide](USER_GUIDE.md#10-checking-a-projects-code-libraries). A folder with `pyvenv.cfg` is
+a virtual environment, and a folder with `conda-meta` is a conda environment. In both, the
+installed packages come from `site-packages` metadata.
+
+These entries are counted as "not checked" because no public database covers them:
+
+- Cargo packages from git or a private registry.
+- npm and Yarn packages from git, local files or links.
+- Python packages from git, local folders or URLs, and requirements without an exact `==`
+  version.
+- Go modules swapped by a `replace` directive, and Ruby gems from git or paths.
+
+**Lookup.** Distinct (ecosystem, name, version) triples go to OSV.dev's batch API, 1,000 per
+request. PyPI names are normalised (PEP 503) first. ByteCheck downloads the full advisories,
+8 at a time, and caches them by their `modified` date.
+
+**Classification**, per advisory:
+
+| Kind | When |
+|---|---|
+| **Malicious** | The id or an alias starts with `MAL-` (the OpenSSF malicious-packages list); or the advisory is tagged CWE-506 (embedded malicious code); or its title starts "Malicious package", "Malicious code in", "Embedded malicious code" or "Malware in", or says the package "contains malware" or "contains malicious code" |
+| **Notice** | RustSec marks it `informational` (unmaintained, unsound) |
+| **Vulnerable** | Everything else. Withdrawn advisories are dropped |
+
+When several databases describe the same issue (GHSA, PYSEC, RUSTSEC, GO and CVE aliases),
+ByteCheck merges them into one. It keeps the most informative entry: malicious first, then
+rated, then GitHub's, then one with a fixed version.
+
+**Severity.** Malicious entries are always **Critical**, and notices are **Info**. Otherwise
+ByteCheck uses the database's own rating (`CRITICAL`, `HIGH`, `MODERATE`, `LOW`) if there is one.
+If not, it computes the CVSS v3 base score from the vector: 9.0+ Critical, 7.0+ High, 4.0+ Medium,
+above 0 Low. With neither, the advisory shows as **unrated**, ranked between Low and Medium. A
+package takes the severity of its worst advisory. When two databases disagree, the more serious
+rating wins: `glib` 0.18 is *moderate* in GitHub's database but only informational in RustSec, so
+ByteCheck reports it as vulnerable.
+
+**The version to update to:**
+
+1. For each advisory, take the smallest `fixed` version greater than the current one. Version
+   order follows each ecosystem's rules: SemVer for npm, crates.io and Go, PEP 440 for PyPI,
+   and numeric order for the others.
+2. The candidate is the highest of those, so it fixes every advisory that has a fix.
+3. ByteCheck asks OSV.dev about the candidate itself. If that version is affected by another
+   advisory, it moves to that advisory's fix and checks again, up to 4 rounds.
+4. The result is **Update to X**, or **No fix yet** (no advisory lists a fixed version), or, for
+   malicious packages with no clean version, **Remove**. If some advisories have no fix, the
+   update says which ones stay open.
+
+An update **may need code changes** if it changes the major version, or the minor version of a
+0.x release in npm, crates.io or Go.
+
+**Commands** are built only from names and versions that consist of letters, digits and
+`.-_@/+~:`. Anything else gets no command. They depend on the file the package was found in: for
+example, `cargo update --precise`, `npm install` (or an `overrides` entry for indirect packages),
+`go get`, `pip install`, `poetry add`, `uv add`, `bundle update`, `composer require`,
+`dotnet add package`.
+
 ## Known gaps
 
 Read these before trusting a clean result.
@@ -248,3 +315,8 @@ Read these before trusting a clean result.
    Programs list.
 8. **"Possibly unwanted" is a keyword match** on the name and publisher. It is neither a list of
    known bad products nor a measure of whether you use the program.
+9. **The library check only knows what OSV.dev knows.** Malware is usually listed hours to days
+   after it's published, and there are no listings at all for packages from private registries.
+   It also doesn't read Maven `pom.xml`, `bun.lock`, non-Python conda packages, or
+   `package.json`/`pyproject.toml` ranges without a lockfile. `Cargo.lock` includes other
+   platforms' dependencies, so some Rust findings may not apply to a Windows build.

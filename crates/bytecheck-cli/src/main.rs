@@ -1,5 +1,5 @@
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,6 +9,7 @@ use bytecheck_core::actions::{self, DefenderVerdict};
 use bytecheck_core::finding::{Category, Finding, FindingStatus, ScanReport, Severity};
 use bytecheck_core::util::human_bytes;
 use bytecheck_core::{knowledge, locations::locations, Engine, Quarantine, ScanOptions};
+use bytecheck_deps::{DepFinding, DepsOptions, Fix, Kind as DepKind, OsvClient, Phase, Severity as DepSeverity};
 use clap::{Args, Parser, Subcommand};
 use console::style;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -48,6 +49,31 @@ enum Cmd {
     Rules,
     /// Write a harmless file that ByteCheck reports, to test the whole flow.
     Selftest { dir: Option<PathBuf> },
+    /// Check a codebase's libraries for malicious and vulnerable versions, and get the
+    /// version to update to. Sends package names and versions to OSV.dev.
+    Deps(DepsArgs),
+}
+
+#[derive(Args)]
+struct DepsArgs {
+    /// Project folder or lockfile to check (default: the current folder).
+    path: Option<PathBuf>,
+    /// Leave out packages used only for development (tests, build tools).
+    #[arg(long)]
+    no_dev: bool,
+    /// Hide notices (unmaintained or unsound packages that aren't vulnerabilities).
+    #[arg(long)]
+    no_notices: bool,
+    /// Exit with code 1 if a vulnerable package is at least this severe: low, medium, high,
+    /// critical, or none. Malicious packages always count.
+    #[arg(long, default_value = "low")]
+    fail_on: String,
+    /// Show every advisory and the plain-language explanation.
+    #[arg(long)]
+    explain: bool,
+    /// Write the full report as JSON to this file. Use - for standard output (nothing else is printed).
+    #[arg(long)]
+    json: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -115,16 +141,28 @@ enum QCmd {
     Purge { id: String },
 }
 
+/// Exit codes: 0 success, 1 `deps` found packages at or above --fail-on, 2 error.
 fn main() {
     let cli = Cli::parse();
-    if let Err(e) = run(cli) {
-        eprintln!("{} {e:#}", style("error:").red().bold());
-        std::process::exit(1);
+    match run(cli) {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            eprintln!("{} {e:#}", style("error:").red().bold());
+            std::process::exit(2);
+        }
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
+        Cmd::Deps(a) => deps(a),
+        other => run_other(other).map(|_| 0),
+    }
+}
+
+fn run_other(cmd: Cmd) -> Result<()> {
+    match cmd {
+        Cmd::Deps(_) => unreachable!(),
         Cmd::Scan(a) => scan(a),
         Cmd::Quarantine(q) => quarantine(q),
         Cmd::Programs { all, json } => programs(all, json),
@@ -488,6 +526,219 @@ fn rules() -> Result<()> {
     println!("Add hash lists (.txt/.csv) to:    {}", l.user_hashes_dir().display());
     println!("Quarantine lives in:              {}", l.quarantine_dir().display());
     Ok(())
+}
+
+// ------------------------------------------------------------------ deps
+
+/// Text from lockfiles and OSV.dev is untrusted: drop control characters (including
+/// terminal escape sequences) before printing it.
+fn clean(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+fn deps_sev_style(f: &DepFinding) -> console::StyledObject<String> {
+    let label = format!("{:<9}", f.severity.label().to_uppercase());
+    match (f.kind, f.severity) {
+        (DepKind::Malicious, _) | (_, DepSeverity::Critical | DepSeverity::High) => style(label).red().bold(),
+        (_, DepSeverity::Medium) => style(label).yellow().bold(),
+        (DepKind::Notice, _) => style(label).dim(),
+        _ => style(label).cyan(),
+    }
+}
+
+fn shown_path(root: &Path, p: &Path) -> String {
+    let rel = p.strip_prefix(root).unwrap_or(p);
+    let s = if rel.as_os_str().is_empty() { p.file_name().map(PathBuf::from).unwrap_or_default() } else { rel.to_path_buf() };
+    clean(&s.display().to_string())
+}
+
+fn deps(a: DepsArgs) -> Result<i32> {
+    let fail_on = match a.fail_on.to_ascii_lowercase().as_str() {
+        "none" => None,
+        s => Some(DepSeverity::parse(s).context("unknown --fail-on (use low, medium, high, critical or none)")?),
+    };
+    let given = a.path.clone().unwrap_or_else(|| PathBuf::from("."));
+    let root = std::fs::canonicalize(&given).with_context(|| format!("{} doesn't exist", given.display()))?;
+    let root = bytecheck_core::platform::strip_verbatim(&root);
+    let quiet = a.json.as_deref() == Some(Path::new("-"));
+
+    if !quiet {
+        println!("{} {} — checking code libraries in {}", style("ByteCheck").bold(), env!("CARGO_PKG_VERSION"), root.display());
+        println!("{}", style("Package names and versions are sent to OSV.dev; your code and file names are not.").dim());
+    }
+    let db = OsvClient::new(Some(locations().data_dir.join("osv-cache")))?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let c = cancel.clone();
+        let _ = ctrlc_handler(move || c.store(true, Ordering::Relaxed));
+    }
+    let pb = if quiet { ProgressBar::hidden() } else { ProgressBar::new_spinner() };
+    pb.set_style(ProgressStyle::with_template("{spinner} {msg}").unwrap());
+    pb.enable_steady_tick(Duration::from_millis(120));
+    let report = bytecheck_deps::scan(
+        &root,
+        &DepsOptions { include_dev: !a.no_dev },
+        &db,
+        &|p| {
+            let msg = match p.phase {
+                Phase::Reading => {
+                    let cur: String = p.current.chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
+                    format!("Looking for lockfiles · {}", clean(&cur))
+                }
+                Phase::Checking => format!("Checking {} packages with OSV.dev", p.total),
+                Phase::Details => format!("Downloading advisories {}/{}", p.done, p.total),
+                Phase::Verifying => "Checking the recommended versions".to_string(),
+                Phase::Done => String::new(),
+            };
+            pb.set_message(msg);
+        },
+        &cancel,
+    );
+    pb.finish_and_clear();
+    let report = report?;
+
+    if let Some(path) = &a.json {
+        let json = serde_json::to_string_pretty(&report)?;
+        if quiet {
+            println!("{json}");
+        } else {
+            std::fs::write(path, json)?;
+        }
+    }
+    if !quiet {
+        print_deps(&report, &root, &a);
+        if let Some(path) = a.json.as_ref() {
+            println!("Report written to {}", path.display());
+        }
+    }
+    let failing = report.findings.iter().any(|f| {
+        f.kind == DepKind::Malicious || (f.kind == DepKind::Vulnerable && fail_on.is_some_and(|t| f.severity >= t))
+    });
+    Ok(if failing { 1 } else { 0 })
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn print_deps(r: &bytecheck_deps::DepsReport, root: &Path, a: &DepsArgs) {
+    if r.sources.is_empty() {
+        println!("\nNo lockfiles or Python environments found.");
+        println!(
+            "{}",
+            style("ByteCheck reads Cargo.lock, package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, uv.lock, Pipfile.lock, requirements*.txt, go.mod, Gemfile.lock, composer.lock, packages.lock.json, gradle.lockfile and Python virtual or conda environments.").dim()
+        );
+        return;
+    }
+    println!("\nRead {}:", count(r.sources.len(), "file or environment", "files and environments"));
+    for s in &r.sources {
+        let skipped = if s.skipped > 0 { format!(" · {} not checked", s.skipped) } else { String::new() };
+        println!("  {:<48} {}{skipped}", shown_path(root, &s.path), count(s.packages, "package", "packages"));
+        for n in &s.notes {
+            println!("    {}", style(clean(n)).dim());
+        }
+    }
+    let dev = if r.dev_skipped > 0 { format!(" ({} development-only left out)", r.dev_skipped) } else { String::new() };
+    println!(
+        "Checked {} in {:.1}s{dev}{}",
+        count(r.packages_checked, "distinct package version", "distinct package versions"),
+        r.elapsed_ms as f64 / 1000.0,
+        if r.cancelled { " · CANCELLED (partial results)" } else { "" }
+    );
+
+    for (kind, title) in [(DepKind::Malicious, "MALICIOUS"), (DepKind::Vulnerable, "VULNERABLE"), (DepKind::Notice, "NOTICES")] {
+        let list: Vec<&DepFinding> = r.findings.iter().filter(|f| f.kind == kind).collect();
+        if list.is_empty() || (kind == DepKind::Notice && a.no_notices) {
+            continue;
+        }
+        println!("\n{} ({})", style(title).bold().underlined(), list.len());
+        for f in list {
+            print_dep(f, root, a.explain);
+        }
+    }
+
+    println!();
+    let (m, v, n) = (r.count(DepKind::Malicious), r.count(DepKind::Vulnerable), r.count(DepKind::Notice));
+    if m + v == 0 {
+        println!("{}", style(format!("No known malicious or vulnerable packages among {} checked.", r.packages_checked)).green().bold());
+    } else {
+        let mut parts = Vec::new();
+        if m > 0 {
+            parts.push(style(format!("{m} malicious")).red().bold().to_string());
+        }
+        if v > 0 {
+            parts.push(style(format!("{v} vulnerable")).yellow().bold().to_string());
+        }
+        println!("{} among {} packages checked.", parts.join(", "), r.packages_checked);
+    }
+    if n > 0 {
+        println!("{}", style(format!("{} about unmaintained or unsound packages{}.", count(n, "notice", "notices"), if a.no_notices { " (hidden)" } else { "" })).dim());
+    }
+    for e in r.errors.iter().take(5) {
+        println!("{} {}", style("warning:").yellow(), clean(e));
+    }
+    println!("{}", style("Data: OSV.dev. A clean result means no published advisory matches these versions, not that the code is safe.").dim());
+    if !a.explain && m + v > 0 {
+        println!("{}", style("Tip: add --explain for every advisory and what it means for you.").dim());
+    }
+}
+
+fn print_dep(f: &DepFinding, root: &Path, explain: bool) {
+    let fix = match &f.fix {
+        Fix::Upgrade { version, breaking, fixes_all, still_open } => {
+            let mut s = format!("→ update to {}", clean(version));
+            if *breaking {
+                s.push_str(" (may need code changes)");
+            }
+            if !fixes_all && !still_open.is_empty() {
+                s.push_str(&format!(" · {} still unfixed", still_open.len()));
+            }
+            style(s).green().to_string()
+        }
+        Fix::NoFix => style("→ no fixed version yet").yellow().to_string(),
+        Fix::Remove => style("→ remove it: every version is malicious").red().bold().to_string(),
+        Fix::NoAction => String::new(),
+    };
+    println!(
+        "  {} {} {} {}  {fix}",
+        deps_sev_style(f),
+        style(clean(&f.name)).bold(),
+        clean(&f.version),
+        style(format!("({})", f.ecosystem.osv_name())).dim()
+    );
+    let shown = if explain { f.advisories.len() } else { 2 };
+    for adv in f.advisories.iter().take(shown) {
+        let fixed = match (&adv.fixed_in, explain) {
+            (Some(v), true) => format!(" [fixed in {}]", clean(v)),
+            _ => String::new(),
+        };
+        println!("            {} {}{fixed}", style(clean(&adv.id)).cyan(), clean(&adv.summary));
+    }
+    if f.advisories.len() > shown {
+        println!("            {}", style(format!("+ {}", count(f.advisories.len() - shown, "more advisory", "more advisories"))).dim());
+    }
+    let usage = match (f.direct, f.dev) {
+        (_, Some(true)) => " · development only",
+        (Some(true), _) => " · listed by your project",
+        (Some(false), _) => " · pulled in by another package",
+        _ => "",
+    };
+    let files: Vec<String> = f.found_in.iter().take(3).map(|s| shown_path(root, &s.path)).collect();
+    let more = if f.found_in.len() > 3 { format!(" and {} more", f.found_in.len() - 3) } else { String::new() };
+    println!("            {}", style(format!("in {}{more}{usage}", files.join(", "))).dim());
+    if explain {
+        let x = &f.explanation;
+        println!("            {} {}", style("What it is:").bold(), clean(&x.summary));
+        println!("            {} {}", style("Risk:").bold(), clean(&x.risk));
+        println!("            {} {}", style("If you update:").bold(), clean(&x.if_updated));
+        println!("            {} {}", style("Recommendation:").bold(), clean(&x.recommendation));
+    }
+    for s in &f.steps {
+        println!("            {}", style(clean(&s.note)).dim());
+        if let Some(c) = &s.command {
+            println!("              {}", style(clean(c)).bold());
+        }
+    }
 }
 
 /// Ctrl+C cancels the scan gracefully instead of killing the process mid-write.

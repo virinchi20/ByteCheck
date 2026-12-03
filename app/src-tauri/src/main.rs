@@ -11,6 +11,7 @@ use bytecheck_core::finding::{ActionKind, Category, Finding, FindingStatus, Scan
 use bytecheck_core::locations::locations;
 use bytecheck_core::quarantine::QuarantineEntry;
 use bytecheck_core::{platform, Engine, Quarantine, ScanOptions};
+use bytecheck_deps::{DepsOptions, DepsReport, OsvClient};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -24,6 +25,9 @@ struct AppState {
     report: Mutex<Option<ScanReport>>,
     cancel: Arc<AtomicBool>,
     scanning: AtomicBool,
+    deps_report: Mutex<Option<DepsReport>>,
+    deps_cancel: Arc<AtomicBool>,
+    deps_running: AtomicBool,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -366,6 +370,94 @@ fn create_test_file() -> CmdResult<String> {
     Ok(dir.display().to_string())
 }
 
+// ------------------------------------------------------------------ code libraries
+
+/// Checks a project folder's libraries with OSV.dev. This is the only part of ByteCheck
+/// that uses the network, and only when the user starts it.
+#[tauri::command]
+async fn start_deps_scan(app: AppHandle, path: String, include_dev: bool) -> CmdResult<DepsReport> {
+    let root = PathBuf::from(&path);
+    if !root.is_absolute() || !root.exists() {
+        return Err("choose a folder that exists".into());
+    }
+    {
+        let state = app.state::<AppState>();
+        if state.deps_running.swap(true, Ordering::SeqCst) {
+            return Err("a library check is already running".into());
+        }
+        state.deps_cancel.store(false, Ordering::SeqCst);
+    }
+    let app2 = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || -> CmdResult<DepsReport> {
+        let state = app2.state::<AppState>();
+        let db = OsvClient::new(Some(locations().data_dir.join("osv-cache"))).map_err(err)?;
+        let emitter = app2.clone();
+        let report = bytecheck_deps::scan(
+            &root,
+            &DepsOptions { include_dev },
+            &db,
+            &|p| {
+                let _ = emitter.emit("deps-progress", p);
+            },
+            &state.deps_cancel,
+        )
+        .map_err(err)?;
+        *state.deps_report.lock().map_err(err)? = Some(report.clone());
+        Ok(report)
+    })
+    .await
+    .map_err(err);
+    app.state::<AppState>().deps_running.store(false, Ordering::SeqCst);
+    result?
+}
+
+#[tauri::command]
+fn cancel_deps_scan(state: State<'_, AppState>) {
+    state.deps_cancel.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn get_deps_report(state: State<'_, AppState>) -> CmdResult<Option<DepsReport>> {
+    Ok(state.deps_report.lock().map_err(err)?.clone())
+}
+
+#[tauri::command]
+async fn export_deps_report(app: AppHandle) -> CmdResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<Option<String>> {
+        let state = app.state::<AppState>();
+        let json = {
+            let guard = state.deps_report.lock().map_err(err)?;
+            let r = guard.as_ref().ok_or("no library check results yet")?;
+            serde_json::to_vec_pretty(r).map_err(err)?
+        };
+        let Some(path) = app
+            .dialog()
+            .file()
+            .set_title("Save library report")
+            .set_file_name("bytecheck-libraries.json")
+            .add_filter("JSON", &["json"])
+            .blocking_save_file()
+            .and_then(|p| p.into_path().ok())
+        else {
+            return Ok(None);
+        };
+        std::fs::write(&path, json).map_err(err)?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Opens an advisory on osv.dev in the default browser. Takes an advisory id, not a URL,
+/// so the page can't be used to open arbitrary links or programs.
+#[tauri::command]
+fn open_advisory(id: String) -> CmdResult<()> {
+    if !bytecheck_deps::osv::valid_id(&id) {
+        return Err("not an advisory id".into());
+    }
+    platform::shell_execute(&bytecheck_deps::advice::advisory_url(&id), "", Some("open")).map_err(err)
+}
+
 #[tauri::command]
 fn relaunch_as_admin(app: AppHandle) -> CmdResult<()> {
     platform::relaunch_elevated("").map_err(err)?;
@@ -415,6 +507,11 @@ fn main() {
             open_data_folder,
             create_test_file,
             relaunch_as_admin,
+            start_deps_scan,
+            cancel_deps_scan,
+            get_deps_report,
+            export_deps_report,
+            open_advisory,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ByteCheck");

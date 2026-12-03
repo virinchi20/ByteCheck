@@ -2,6 +2,31 @@
 
 All notable changes to ByteCheck are recorded here.
 
+## 0.2.0 (2026-12-03): code libraries
+
+### Added
+
+- **Code libraries check**, in the app (a new **Code libraries** page) and the CLI
+  (`bytecheck deps`):
+  - Finds malicious, vulnerable and unmaintained third-party packages in a project, using
+    OSV.dev and the OpenSSF malicious-packages list.
+  - Gives the version to update to, checked against OSV.dev so the update doesn't bring in other
+    known problems, and copy-ready commands for the project's package manager.
+  - Reads `Cargo.lock`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`,
+    `pnpm-lock.yaml`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `requirements*.txt`,
+    `constraints*.txt`, `go.mod`, `Gemfile.lock`, `composer.lock`, `packages.lock.json`,
+    `gradle.lockfile`, and Python virtual and conda environments.
+  - `bytecheck deps` options: `--no-dev`, `--no-notices`, `--fail-on`, `--explain`, `--json`.
+- New crate `bytecheck-deps`. Network code is kept out of the file-scanning engine.
+
+### Changed
+
+- **The library check is ByteCheck's first network feature.** It runs only when you start it,
+  and it sends package names, versions and ecosystem to OSV.dev. Everything else still works
+  offline.
+- **CLI exit codes:** errors now exit with `2` (previously `1`). `1` now means `bytecheck deps`
+  found problems, so scripts can tell the two apart.
+
 ## 0.1.1 (2026-11-30): security hardening
 
 Fixes found in a security review after the repository was made public. All of them concern a

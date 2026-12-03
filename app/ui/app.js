@@ -583,6 +583,299 @@ function renderEnv() {
   applyModeDefaults(currentMode());
 }
 
+// ---------------------------------------------------------------- code libraries
+const DEPS_CATS = [
+  { key: 'malicious', label: 'Malicious', empty: 'No malicious packages found.' },
+  { key: 'vulnerable', label: 'Vulnerable', empty: 'No known vulnerable packages found.' },
+  { key: 'notice', label: 'Notices', empty: 'No notices about unmaintained or unsound packages.' },
+];
+const DEPS_PHASES = {
+  reading: 'Looking for lockfiles…', checking: 'Checking packages with OSV.dev…', details: 'Downloading advisories…',
+  verifying: 'Checking the recommended versions…', done: 'Finishing up…',
+};
+const SOURCE_LABEL = {
+  cargo_lock: 'Cargo.lock', npm_lock: 'npm lockfile', yarn_lock: 'yarn.lock', pnpm_lock: 'pnpm-lock.yaml', poetry_lock: 'poetry.lock',
+  uv_lock: 'uv.lock', pipfile_lock: 'Pipfile.lock', requirements: 'requirements file', python_env: 'Python environment',
+  conda_env: 'Conda environment', go_mod: 'go.mod', gemfile_lock: 'Gemfile.lock', composer_lock: 'composer.lock',
+  nuget_lock: 'NuGet lockfile', gradle_lock: 'Gradle lockfile',
+};
+const LANG = { 'crates.io': 'Rust', npm: 'JavaScript', PyPI: 'Python', Go: 'Go', RubyGems: 'Ruby', Packagist: 'PHP', NuGet: '.NET', Maven: 'Java' };
+const KIND_LABEL = { malicious: 'Malicious', vulnerable: 'Vulnerable', notice: 'Notice' };
+const SUPPORTED = 'ByteCheck reads Cargo.lock, package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, uv.lock, Pipfile.lock, requirements*.txt, go.mod, Gemfile.lock, composer.lock, packages.lock.json, gradle.lockfile, and Python virtual and conda environments.';
+
+const deps = { folder: null, report: null, cat: 'vulnerable', selected: null, filter: '', running: false };
+
+const depSev = (s) => `<span class="sev sev-${esc(s)}">${esc(s === 'unknown' ? 'unrated' : s)}</span>`;
+const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
+
+function relPath(p) {
+  const root = deps.report?.root || '';
+  if (root && p.toLowerCase().startsWith(root.toLowerCase())) return p.slice(root.length).replace(/^[\\/]+/, '') || fname(p);
+  return p;
+}
+
+function depsFinding(id) { return deps.report?.findings.find((f) => f.id === id); }
+
+function renderDepsSetup() {
+  const f = $('#deps-folder');
+  // The marks keep a long path in order while the box shows its end.
+  f.textContent = deps.folder ? '‎' + deps.folder + '‎' : 'No folder chosen';
+  f.title = deps.folder || '';
+  f.classList.toggle('empty', !deps.folder);
+  $('#deps-start').disabled = !deps.folder || deps.running;
+  $('#deps-pick').disabled = deps.running;
+}
+
+async function startDeps() {
+  if (!deps.folder || deps.running) return;
+  deps.running = true;
+  renderDepsSetup();
+  $('#deps-progress').hidden = false;
+  $('#dp-phase').textContent = DEPS_PHASES.reading;
+  $('#dp-current').textContent = '';
+  try {
+    const r = await invoke('start_deps_scan', { path: deps.folder, includeDev: $('#deps-dev').checked });
+    setDepsReport(r, true);
+    if (r.cancelled) toast('Check cancelled. Showing what was found so far.');
+  } catch (e) {
+    toast('Library check failed: ' + e, true);
+  } finally {
+    deps.running = false;
+    $('#deps-progress').hidden = true;
+    renderDepsSetup();
+  }
+}
+
+function onDepsProgress(p) {
+  if (!deps.running) return;
+  let phase = DEPS_PHASES[p.phase] || p.phase;
+  if (p.phase === 'checking') phase = `Checking ${plural(p.total, 'package', 'packages')} with OSV.dev…`;
+  if (p.phase === 'details' && p.total) phase = `Downloading advisories: ${num(p.done)} of ${num(p.total)}…`;
+  $('#dp-phase').textContent = phase;
+  $('#dp-current').textContent = p.phase === 'reading' ? p.current : '';
+}
+
+function setDepsReport(r, fresh) {
+  deps.report = r;
+  if (fresh) {
+    deps.selected = null;
+    deps.filter = '';
+    $('#deps-filter').value = '';
+    const n = (k) => r.findings.filter((f) => f.kind === k).length;
+    deps.cat = n('malicious') ? 'malicious' : n('vulnerable') ? 'vulnerable' : n('notice') ? 'notice' : 'vulnerable';
+  }
+  renderDeps();
+}
+
+function renderDeps() {
+  const r = deps.report;
+  $('#deps-export').disabled = !r;
+  const urgent = r ? r.findings.filter((f) => f.kind !== 'notice').length : 0;
+  $('#nav-deps').textContent = urgent ? String(urgent) : '';
+  $('#deps-results').hidden = !r;
+  if (!r) return;
+
+  $('#deps-meta').textContent = `${plural(r.packages_checked, 'package', 'packages')} from ${plural(r.sources.length, 'file', 'files')} in ${r.root} · checked in ${dur(r.elapsed_ms)} · ${when(r.finished_at)}`;
+  const notice = $('#deps-notice');
+  const parts = [];
+  if (r.cancelled) parts.push('The check was cancelled, so results are incomplete.');
+  if (r.errors.length) parts.push(`${plural(r.errors.length, 'problem', 'problems')} while reading files or downloading advisories.`);
+  const clean = r.sources.length && !r.findings.some((f) => f.kind !== 'notice');
+  if (clean && !r.cancelled) parts.unshift(`No known malicious or vulnerable libraries among ${plural(r.packages_checked, 'package', 'packages')}. That means no published advisory matches these versions, not that the code is guaranteed safe.`);
+  notice.hidden = !parts.length;
+  notice.classList.toggle('ok', !!clean && !r.errors.length && !r.cancelled);
+  notice.innerHTML = `<span>${parts.map(esc).join(' ')}</span>` + (r.errors.length ? '<button class="btn small" data-sources>Show details</button>' : '');
+
+  renderDepsSummary();
+  renderDepsList();
+  renderDepsDetail();
+}
+
+function renderDepsSummary() {
+  const r = deps.report;
+  const fs = r.findings;
+  const cards = DEPS_CATS.map((c) => {
+    const list = fs.filter((f) => f.kind === c.key);
+    const n = list.length;
+    let extra = 'none';
+    if (n && c.key === 'malicious') extra = 'act now';
+    else if (n && c.key === 'vulnerable') extra = `${num(list.filter((f) => f.fix.type === 'upgrade').length)} with a fix`;
+    else if (n) extra = 'unmaintained or unsound';
+    const cls = !n ? 'zero' : c.key === 'malicious' ? 'alert' : c.key === 'vulnerable' ? 'warn' : '';
+    return `<button class="sum-card ${cls} ${deps.cat === c.key ? 'active' : ''}" data-dcat="${c.key}">
+      <span class="n">${num(n)}</span><span class="l">${esc(c.label)}</span><span class="x">${esc(extra)}</span></button>`;
+  });
+  cards.push(`<button class="sum-card" data-sources title="See which files were read">
+    <span class="n">${num(r.packages_checked)}</span><span class="l">Packages checked</span>
+    <span class="x">${esc(plural(r.sources.length, 'file', 'files'))} read · details</span></button>`);
+  $('#deps-summary').innerHTML = cards.join('');
+}
+
+function depsVisible() {
+  const q = deps.filter.trim().toLowerCase();
+  return (deps.report?.findings || []).filter((f) => {
+    if (f.kind !== deps.cat) return false;
+    if (!q) return true;
+    const hay = [f.name, f.version, f.ecosystem, ...f.found_in.map((s) => s.path), ...f.advisories.map((a) => `${a.id} ${a.aliases.join(' ')}`)];
+    return hay.join(' ').toLowerCase().includes(q);
+  });
+}
+
+function fixLabel(f) {
+  const x = f.fix;
+  if (x.type === 'upgrade') return `→ ${x.version}`;
+  if (x.type === 'remove') return 'Remove';
+  if (x.type === 'no_fix') return 'No fix yet';
+  return '';
+}
+
+function renderDepsList() {
+  const el = $('#deps-list');
+  if (!deps.report.sources.length) {
+    el.innerHTML = `<div class="empty">No lockfiles or Python environments in this folder.<br><br><span class="hint">${esc(SUPPORTED)}</span></div>`;
+    return;
+  }
+  const list = depsVisible();
+  if (!list.length) {
+    const c = DEPS_CATS.find((x) => x.key === deps.cat);
+    el.innerHTML = `<div class="empty">${esc(deps.filter ? 'Nothing matches the filter.' : c.empty)}</div>`;
+    return;
+  }
+  if (!list.some((f) => f.id === deps.selected)) deps.selected = list[0].id;
+  el.innerHTML = list.map((f) => {
+    const tags = [depSev(f.severity), `<span class="tag">${esc(f.ecosystem)}</span>`];
+    if (f.dev === true) tags.push('<span class="tag">dev only</span>');
+    if (f.fix.type === 'upgrade' && f.fix.breaking) tags.push('<span class="tag warn">may need code changes</span>');
+    const sub = f.found_in.map((s) => relPath(s.path)).join(', ');
+    const n = f.advisories.length;
+    return `<div class="item ${f.id === deps.selected ? 'selected' : ''}" data-id="${f.id}" role="option" aria-selected="${f.id === deps.selected}">
+      <div class="item-main"><div class="t" title="${esc(f.name)} ${esc(f.version)}">${esc(f.name)} <span class="ver">${esc(f.version)}</span></div>
+        <div class="p" title="${esc(sub)}">${ltr(sub)}</div><div class="item-tags">${tags.join('')}</div></div>
+      <div class="meta"><span class="fixto ${esc(f.fix.type)}">${esc(fixLabel(f))}</span><span>${esc(plural(n, 'advisory', 'advisories'))}</span></div></div>`;
+  }).join('');
+}
+
+function fixBox(f) {
+  const fix = f.fix;
+  const real = f.advisories.filter((a) => a.kind !== 'notice').length;
+  let html;
+  if (fix.type === 'upgrade') {
+    const scope = fix.fixes_all
+      ? (real === 1 ? 'Fixes the known issue.' : 'Fixes every known issue.')
+      : `${plural(fix.still_open.length, 'issue has', 'issues have')} no fix yet (${fix.still_open.join(', ')}).`;
+    const compat = fix.breaking ? 'Can include breaking changes, so check the release notes.' : 'A compatible update: it shouldn’t need code changes.';
+    html = `<div class="fix-box ${f.kind === 'malicious' ? 'danger' : ''}"><div class="big">Update to ${esc(fix.version)}</div><div>${esc(scope)} ${esc(compat)}</div></div>`;
+  } else if (fix.type === 'remove') {
+    html = '<div class="fix-box danger"><div class="big">Remove this package</div><div>Every version is malicious. If you meant a package with a similar name, install that one instead.</div></div>';
+  } else if (fix.type === 'no_fix') {
+    html = '<div class="fix-box warn"><div class="big">No fixed version yet</div><div>Check whether your code uses the affected feature and whether the advisory suggests a workaround, and check again later.</div></div>';
+  } else {
+    html = '<div class="fix-box warn"><div class="big">No action needed now</div><div>This is a warning, not a vulnerability.</div></div>';
+  }
+  if (f.kind === 'malicious') {
+    html += '<div class="callout-strong">Malicious code usually runs as soon as a package is installed or built. If this version was ever installed on this computer, assume it ran: change passwords, API keys and tokens that were on it, and run a Full scan.</div>';
+  }
+  return html;
+}
+
+function renderDepsDetail() {
+  const el = $('#deps-detail');
+  const f = depsFinding(deps.selected);
+  if (!f || f.kind !== deps.cat || !depsVisible().includes(f)) {
+    el.innerHTML = '<div class="detail-empty">Select a package to see what is wrong with it and how to fix it.</div>';
+    return;
+  }
+  const x = f.explanation;
+  const steps = f.steps.map((s, i) => `<div class="step"><div class="note">${esc(s.note)}</div>
+    ${s.command ? `<div class="cmd"><code>${esc(s.command)}</code><button class="btn small" data-copy-cmd="${i}">Copy</button></div>` : ''}</div>`).join('');
+  const advs = f.advisories.map((a) => {
+    const facts = [
+      a.fixed_in ? `Fixed in ${a.fixed_in}` : a.last_affected ? `No fix listed; affects versions up to ${a.last_affected}` : 'No fixed version listed',
+      a.cvss != null ? `CVSS ${a.cvss.toFixed(1)}` : '',
+      a.published ? `Published ${a.published.slice(0, 10)}` : '',
+    ].filter(Boolean).join(' · ');
+    const kindTag = a.kind === 'malicious' ? '<span class="tag warn">malware</span>' : a.kind === 'notice' ? '<span class="tag">notice</span>' : '';
+    return `<div class="adv"><div class="adv-head">${depSev(a.severity)}${kindTag}
+        <button class="link" data-adv="${esc(a.id)}" title="Open on osv.dev">${esc(a.id)}</button>
+        ${a.aliases.length ? `<span class="hint">${esc(a.aliases.slice(0, 4).join(', '))}${a.aliases.length > 4 ? '…' : ''}</span>` : ''}</div>
+      <p>${esc(a.summary)}</p><div class="hint">${esc(facts)}</div>
+      ${a.details && a.details !== a.summary ? `<details><summary>Details</summary><pre>${esc(a.details)}</pre></details>` : ''}</div>`;
+  }).join('');
+  const found = f.found_in.map((s) => `<div class="member"><span class="mp">${esc(s.path)}</span><span class="ms">${esc(SOURCE_LABEL[s.kind] || s.kind)}</span></div>`).join('');
+  const usage = f.dev === true ? 'development only' : f.direct === true ? 'listed by your project' : f.direct === false ? 'pulled in by another package' : '';
+
+  if (el.dataset.shown !== String(f.id)) { el.scrollTop = 0; el.dataset.shown = String(f.id); }
+  el.innerHTML = `
+    <div class="d-head">
+      <div class="row">${depSev(f.severity)}<span class="tag">${esc(KIND_LABEL[f.kind])}</span>
+        <span class="tag">${esc(LANG[f.ecosystem] || '')} · ${esc(f.ecosystem)}</span>${usage ? `<span class="tag">${esc(usage)}</span>` : ''}</div>
+      <h2>${esc(f.name)} ${esc(f.version)}</h2>
+    </div>
+    ${fixBox(f)}
+    ${steps ? `<div class="d-section"><h3>How to fix it</h3>${steps}</div>` : ''}
+    <div class="d-section"><h3>What this means</h3><dl class="explain">
+      <dt>What it is</dt><dd>${esc(x.summary)}</dd>
+      <dt>Risk</dt><dd>${esc(x.risk)}</dd>
+      <dt>If you update</dt><dd>${esc(x.if_updated)}</dd>
+      <dt>Recommendation</dt><dd class="rec">${esc(x.recommendation)}</dd></dl></div>
+    <div class="d-section"><h3>Advisories (${num(f.advisories.length)})</h3>${advs}</div>
+    <div class="d-section"><h3>Found in</h3><div class="members">${found}</div></div>`;
+}
+
+function showSources() {
+  const r = deps.report;
+  if (!r) return;
+  const rows = r.sources.map((s) => `<li><b>${esc(relPath(s.path))}</b> · ${esc(SOURCE_LABEL[s.kind] || s.kind)} · ${esc(plural(s.packages, 'package', 'packages'))}${s.skipped ? ` · ${num(s.skipped)} not checked` : ''}
+      ${s.notes.map((n) => `<br><span class="hint">${esc(n)}</span>`).join('')}</li>`).join('');
+  const dev = r.dev_skipped ? `<p class="hint">${esc(plural(r.dev_skipped, 'development-only package was', 'development-only packages were'))} left out.</p>` : '';
+  const errs = r.errors.length ? `<h3 class="modal-sub">Problems</h3><ul>${r.errors.slice(0, 30).map((e) => `<li class="hint">${esc(e)}</li>`).join('')}</ul>` : '';
+  modal({ title: `Files read (${num(r.sources.length)})`, html: `<ul class="src-list">${rows || `<li>None. ${esc(SUPPORTED)}</li>`}</ul>${dev}${errs}`, ok: 'Close', cancel: null });
+}
+
+function bindDeps() {
+  $('#deps-pick').addEventListener('click', async () => {
+    const p = await invoke('pick_folder').catch((e) => { toast(String(e), true); return null; });
+    if (p) { deps.folder = p; renderDepsSetup(); }
+  });
+  $('#deps-start').addEventListener('click', startDeps);
+  $('#deps-cancel').addEventListener('click', () => { invoke('cancel_deps_scan'); $('#dp-phase').textContent = 'Cancelling…'; });
+  $('#deps-export').addEventListener('click', async () => {
+    try { const p = await invoke('export_deps_report'); if (p) toast('Report saved to ' + p); } catch (e) { toast(String(e), true); }
+  });
+  $('#deps-summary').addEventListener('click', (e) => {
+    if (e.target.closest('[data-sources]')) { showSources(); return; }
+    const b = e.target.closest('[data-dcat]');
+    if (b) { deps.cat = b.dataset.dcat; deps.selected = null; renderDeps(); }
+  });
+  $('#deps-notice').addEventListener('click', (e) => { if (e.target.closest('[data-sources]')) showSources(); });
+  $('#deps-filter').addEventListener('input', (e) => { deps.filter = e.target.value; renderDepsList(); renderDepsDetail(); });
+  $('#deps-list').addEventListener('click', (e) => {
+    const row = e.target.closest('.item');
+    if (row) { deps.selected = Number(row.dataset.id); renderDepsList(); renderDepsDetail(); }
+  });
+  $('#deps-list').tabIndex = 0;
+  $('#deps-list').addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const list = depsVisible();
+    const i = list.findIndex((f) => f.id === deps.selected);
+    const next = list[Math.min(list.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+    if (next) { deps.selected = next.id; renderDepsList(); renderDepsDetail(); $('#deps-list .item.selected')?.scrollIntoView({ block: 'nearest' }); }
+  });
+  $('#deps-detail').addEventListener('click', async (e) => {
+    const f = depsFinding(deps.selected);
+    if (!f) return;
+    const c = e.target.closest('[data-copy-cmd]');
+    if (c) {
+      const cmd = f.steps[Number(c.dataset.copyCmd)]?.command;
+      try { await navigator.clipboard.writeText(cmd); toast('Command copied'); } catch { toast('Could not copy', true); }
+      return;
+    }
+    const a = e.target.closest('[data-adv]');
+    if (a) invoke('open_advisory', { id: a.dataset.adv }).catch((err) => toast(String(err), true));
+  });
+}
+
 // ---------------------------------------------------------------- events
 function bind() {
   $$('.nav-item').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
@@ -702,9 +995,12 @@ async function init() {
     return;
   }
   bind();
+  bindDeps();
+  renderDepsSetup();
   renderFolders();
   applyModeDefaults('quick');
   await TAURI.event.listen('scan-progress', (e) => onProgress(e.payload));
+  await TAURI.event.listen('deps-progress', (e) => onDepsProgress(e.payload));
   try {
     state.env = await invoke('get_environment');
     renderEnv();
@@ -713,6 +1009,8 @@ async function init() {
   }
   const r = await invoke('get_report').catch(() => null);
   if (r) setReport(r, true);
+  const dr = await invoke('get_deps_report').catch(() => null);
+  if (dr) { deps.folder = dr.root; renderDepsSetup(); setDepsReport(dr, true); }
   refreshQuarantineCount();
 }
 

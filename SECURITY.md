@@ -20,6 +20,8 @@ administrator. That makes it a target in its own right. The design assumes:
 |---|---|---|
 | A malicious **file** being scanned (crafted names, shortcuts, PE headers, streams) | Yes | Every parser is bounds-checked. YARA rules run in YARA-X's sandbox with a 10 s timeout. Reads are size-capped. Every UI string is HTML-escaped |
 | **Malware running as you** trying to make an **administrator** ByteCheck act for it (privilege escalation) | Yes | See *Hardening* below |
+| A malicious **project** being checked for vulnerable libraries (crafted lockfiles, deep or linked folders, huge files) | Yes | Lockfiles are parsed, never executed, and no package manager or build runs. Links aren't followed, depth is limited to 40, and files over 64 MB are skipped. Suggested commands are built only from validated names and versions, and are shown, never run |
+| A **network attacker** or a compromised response from OSV.dev | Partly | HTTPS with the Windows certificate store. Responses are size-capped and parsed as untrusted data. Advisory ids are validated before use in URLs or cache file names. Advisory text is escaped in the UI and stripped of control characters in the CLI. A lying database can hide a vulnerability or invent one, but it can't make ByteCheck run anything |
 | Malware running as you trying to **hide** from ByteCheck | Partly | Threats can't be ignored; ignored files reappear if their contents change. Malware that can edit your files can still interfere with any user-level tool. Keep real-time antivirus on |
 | Malware already running as **administrator or in the kernel** | No | It controls the machine; no user-space scanner can be trusted against it. Use Microsoft Defender Offline scan |
 
@@ -45,8 +47,11 @@ administrator. That makes it a target in its own right. The design assumes:
 - **No DLL planting.** Binaries are linked with `/DEPENDENTLOADFLAG:0x800`, so imported DLLs load
   only from `System32`, and the C runtime is linked statically.
 - **The desktop UI can't name paths to act on.** Commands take scan-result IDs, not paths, and
-  the WebView loads only bundled files under a strict Content-Security-Policy.
-- **No network access**, so there is nothing to intercept or spoof.
+  the WebView loads only bundled files under a strict Content-Security-Policy. The library check
+  takes a folder path, but only reads it. Advisory links open by id, not by a URL the UI supplies.
+- **Network access only for the library check**, only when you start it, and only to
+  `api.osv.dev`. The WebView itself makes no network requests. File scans, explanations and
+  quarantine work offline.
 
 ## Using ByteCheck safely as administrator
 

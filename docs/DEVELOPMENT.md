@@ -39,9 +39,11 @@ Last verified with Rust 1.100 and Visual Studio 2026 Community 18.12 on Windows 
 ## Build, test, run
 
 ```
-cargo test --workspace                        # all tests (36, a few seconds)
+cargo test --workspace                        # all tests (59, a few seconds)
+cargo test -p bytecheck-deps -- --ignored     # live OSV.dev query (needs internet)
 cargo run -p bytecheck-app                    # desktop app (debug)
 cargo run -p bytecheck-cli -- scan --explain  # CLI (debug)
+cargo run -p bytecheck-cli -- deps .          # library check of this repository
 cargo build --release                         # both, optimised, into target\release
 ```
 
@@ -77,7 +79,7 @@ before distributing.
 ## Repository layout
 
 ```
-Cargo.toml                       workspace (core, cli, app)
+Cargo.toml                       workspace (core, deps, cli, app)
 crates/
   bytecheck-core/                the engine; no UI code
     src/
@@ -98,6 +100,13 @@ crates/
       rules/builtin.yar          built-in YARA rules
       hashes/builtin.txt         built-in hash list
     tests/end_to_end.rs          scan → explain → quarantine → restore on a temp folder
+  bytecheck-deps/                library check; the only crate with network code
+    src/
+      lib.rs                     scan(): discover → query → details → verify fixes → report
+      lockfiles.rs               discovery and one parser per lockfile / environment format
+      osv.rs                     OSV.dev client (batch query, advisory cache), VulnDb trait
+      advice.rs                  classification, severity, merging, fix choice, commands, explanations
+      version.rs                 version ordering per ecosystem (SemVer, PEP 440, generic)
   bytecheck-cli/                 `bytecheck` (clap)
 app/
   src-tauri/                     Tauri 2 back end: commands in src/main.rs, config, icons
@@ -129,6 +138,26 @@ ScanOptions ─► roots() ─► walkdir (no symlink follow, exclusions pruned)
 
 A helper thread calls the progress callback every 250 ms. Cancellation stops the directory
 walk, and in-flight files finish.
+
+## How the library check works
+
+```
+discover(root) ─► lockfiles + Python environments ─► parse (never execute) ─► Package list
+                                                         ▼
+                 OSV /v1/querybatch (distinct ecosystem+name+version, 1,000 per request)
+                                                         ▼
+                 /v1/vulns/{id} for each hit (8 threads, cached in %LOCALAPPDATA%\ByteCheck\osv-cache)
+                                                         ▼
+     advice: classify → merge aliases → severity → fix candidate per package
+                                                         ▼
+     verify: query OSV for each candidate; if still affected, move up (≤ 4 rounds)
+                                                         ▼
+     DepFinding { kind, severity, fix, steps (commands), explanation, found_in } → DepsReport
+```
+
+`scan()` takes a `&dyn VulnDb`. The tests use a fake database, so they don't need the network;
+only `osv::tests::live_osv_query` (ignored by default) talks to OSV.dev. The description of every
+rule is in [DETECTION.md](DETECTION.md#code-libraries).
 
 ## Conventions
 
@@ -173,6 +202,11 @@ will try to make an elevated ByteCheck act for it.
   deletion is only for regenerable caches, or when the user picks it explicitly.
 - Registry changes store a backup in the quarantine before modifying anything, and discard that
   backup if the change itself fails.
+- **The library check treats lockfiles and OSV.dev responses as untrusted input.** It parses and
+  never executes them, caps file and response sizes, and validates advisory ids
+  (`osv::valid_id`) before using them in a URL or a cache file name. It only builds commands
+  from names and versions that pass `advice::safe_token`. It never runs a package manager, and
+  the app opens advisories by id, not by a URL the UI supplies.
 
 ## Adding a detector
 
@@ -219,3 +253,11 @@ so other programs can't switch remote debugging on (see [SECURITY.md](../SECURIT
 - **Not yet tested end to end:** uninstall, disabling a startup entry or service on a real
   system, Defender's "threat found" path (Defender deletes test samples on write), Full scan
   timing, the installer, and Windows 10.
+- The library check was tested against live OSV.dev with a fixture project:
+  - `package-lock.json` with `event-stream` 3.3.6, `flatmap-stream` and `lodash`.
+  - `requirements.txt` with Django 3.2.0 and urllib3.
+  - `go.mod` with `golang.org/x/text` 0.3.0.
+  - `Cargo.lock` with `smallvec` 1.6.0.
+
+  It was also run on this repository's `Cargo.lock`. The other lockfile formats are covered by
+  unit tests on sample files only.

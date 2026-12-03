@@ -20,6 +20,9 @@
       <button class="nav-item" data-view="results">
         <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Results<span class="nav-badge" id="nav-results"></span>
       </button>
+      <button class="nav-item" data-view="deps">
+        <svg viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>Code libraries<span class="nav-badge" id="nav-deps"></span>
+      </button>
       <button class="nav-item" data-view="quarantine">
         <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6v6H9z"/></svg>Quarantine<span class="nav-badge muted" id="nav-quarantine"></span>
       </button>
@@ -143,6 +146,55 @@
       </div>
     </section>
 
+    <!-- ============================== CODE LIBRARIES ============================== -->
+    <section class="view" id="view-deps">
+      <header class="view-head">
+        <div>
+          <h1>Code libraries</h1>
+          <p class="sub">Checks a project's third-party libraries for malicious and vulnerable versions, and tells you which version to update to. ByteCheck only reads lockfiles and Python environments: it never runs your code or a package manager.</p>
+        </div>
+        <button class="btn" id="deps-export" disabled>Export report</button>
+      </header>
+
+      <div class="panel deps-setup">
+        <div class="deps-row">
+          <div class="deps-folder empty" id="deps-folder">No folder chosen</div>
+          <button class="btn" id="deps-pick">Choose project folder&hellip;</button>
+          <button class="btn primary" id="deps-start" disabled>Check libraries</button>
+        </div>
+        <div class="deps-row wrap">
+          <label class="check small"><input type="checkbox" id="deps-dev" checked><span>Include development-only libraries (tests and build tools run on your computer too)</span></label>
+        </div>
+        <p class="hint">Sends package names and versions, not your code or file names, to <b>OSV.dev</b> (Google's open-source vulnerability database), and only when you press Check. Reads Cargo.lock, package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, uv.lock, Pipfile.lock, requirements*.txt, go.mod, Gemfile.lock, composer.lock, packages.lock.json, gradle.lockfile, and Python virtual and conda environments.</p>
+      </div>
+
+      <div class="panel progress-panel" id="deps-progress" hidden>
+        <div class="progress-top">
+          <div>
+            <div class="phase" id="dp-phase">Preparing&hellip;</div>
+            <div class="current" id="dp-current"></div>
+          </div>
+          <button class="btn" id="deps-cancel">Cancel</button>
+        </div>
+        <div class="bar"><div class="bar-fill"></div></div>
+      </div>
+
+      <div class="deps-results" id="deps-results" hidden>
+        <p class="sub deps-meta" id="deps-meta"></p>
+        <div class="notice" id="deps-notice" hidden></div>
+        <div class="summary deps-summary" id="deps-summary"></div>
+        <div class="results-body">
+          <div class="list-pane">
+            <div class="list-tools">
+              <input type="search" id="deps-filter" placeholder="Filter by package, version, file or advisory">
+            </div>
+            <div class="list" id="deps-list" role="listbox" aria-label="Packages"></div>
+          </div>
+          <div class="detail-pane" id="deps-detail"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== QUARANTINE ============================== -->
     <section class="view" id="view-quarantine">
       <header class="view-head">
@@ -183,7 +235,7 @@
         <div class="panel">
           <h3>About</h3>
           <p>ByteCheck <span id="about-version"></span>. It complements your antivirus and does not replace it: real-time protection still matters. Use <b>Check with Defender</b> on any finding for a second opinion.</p>
-          <p class="hint">Nothing is sent over the network. Scans, explanations and quarantine all stay on this PC.</p>
+          <p class="hint">File scans, explanations and quarantine never use the network. Only <b>Code libraries</b> does, when you run a check: it sends package names and versions to OSV.dev.</p>
         </div>
       </div>
     </section>

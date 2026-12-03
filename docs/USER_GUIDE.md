@@ -2,7 +2,8 @@
 
 ByteCheck looks through your PC for malware, suspicious programs, things that start
 automatically, junk files and duplicates. It explains every finding in plain language and
-removes nothing until you choose to.
+removes nothing until you choose to. It can also check a software project's libraries for
+malicious and vulnerable versions.
 
 > **ByteCheck is a second line of defence, not an antivirus.** It does not run in the
 > background or block anything as it happens. Keep Microsoft Defender (or your antivirus) on.
@@ -20,9 +21,10 @@ removes nothing until you choose to.
 7. [Ignoring false alarms](#7-ignoring-false-alarms)
 8. [Trying ByteCheck safely](#8-trying-bytecheck-safely)
 9. [Adding detection rules and malware lists](#9-adding-detection-rules-and-malware-lists)
-10. [The command-line tool](#10-the-command-line-tool)
-11. [Troubleshooting and FAQ](#11-troubleshooting-and-faq)
-12. [Privacy and where ByteCheck keeps its data](#12-privacy-and-where-bytecheck-keeps-its-data)
+10. [Checking a project's code libraries](#10-checking-a-projects-code-libraries)
+11. [The command-line tool](#11-the-command-line-tool)
+12. [Troubleshooting and FAQ](#12-troubleshooting-and-faq)
+13. [Privacy and where ByteCheck keeps its data](#13-privacy-and-where-bytecheck-keeps-its-data)
 
 ---
 
@@ -257,7 +259,73 @@ ByteCheck reads these optional metadata fields from YARA rules:
 | `score` | 0–100 | Used for severity when `severity` is missing (≥80 high, ≥60 medium, ≥40 low) |
 | `category` | `threat` / `malware`, or anything else | `threat`/`malware` → Threats tab. Anything else → Suspicious. Missing → Threats if high or critical, otherwise Suspicious |
 
-## 10. The command-line tool
+## 10. Checking a project's code libraries
+
+**Code libraries** checks the third-party packages that a software project uses. It finds
+versions known to be **malicious** (published as malware, or a release taken over by an attacker)
+or **vulnerable**, and tells you which version to update to.
+
+1. Open **Code libraries**, click **Choose project folder…** and pick the project's top folder.
+   Sub-folders are included, so a folder holding several projects works too.
+2. Leave **Include development-only libraries** on unless you only care about what you ship. Test
+   and build tools run on your computer, so a malicious one can do just as much harm.
+3. Click **Check libraries**.
+
+**What it reads.** ByteCheck reads lockfiles and Python environments. It never runs your code, a
+build or a package manager.
+
+| Language | Files |
+|---|---|
+| Rust | `Cargo.lock` (crates.io packages) |
+| JavaScript | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock` (classic and Berry), `pnpm-lock.yaml` |
+| Python | `poetry.lock`, `uv.lock`, `Pipfile.lock`, `requirements*.txt` and `constraints*.txt` (exact `==` versions only), virtual environments and conda environments |
+| Go | `go.mod` |
+| Ruby | `Gemfile.lock` |
+| PHP | `composer.lock` |
+| .NET | `packages.lock.json` |
+| Java | `gradle.lockfile` |
+
+ByteCheck skips folders such as `node_modules`, `.git` and `target`. If a project has no lockfile, create one with its package
+manager (for example `npm install` or `poetry lock`) and check again. Packages from git, local
+folders or a private Cargo registry can't be looked up, so ByteCheck counts them as "not checked".
+
+**The results** fall into three groups:
+
+| Group | Meaning | What to do |
+|---|---|---|
+| **Malicious** | This version contains malware | Act now. Update or remove it, delete installed copies, and change the passwords, API keys and tokens that were on the computer. Then run a Full scan |
+| **Vulnerable** | This version has a published security bug | Update to the version shown |
+| **Notices** | Unmaintained or unsound packages (mostly Rust) that aren't vulnerabilities | Plan a replacement; nothing urgent |
+
+Select a package to see:
+
+- **The version to update to.** It's the lowest version that fixes every known issue in that
+  package. ByteCheck checks that version with OSV.dev too, so you don't update into a different
+  known problem. **May need code changes** means a major version jump (or, for Rust, JavaScript
+  and Go, a jump from 0.x to 0.y), so read the release notes first.
+- **How to fix it:** the command for the package manager that the project uses, with a
+  **Copy** button. ByteCheck never runs these commands. If another package pulls this one in,
+  you also get the command that shows which package that is.
+- **What this means:** a plain-language explanation of the risk and of what updating changes.
+- **Advisories:** every advisory that applies, with its severity and the version that fixes it.
+  Click an advisory's id to open it on osv.dev.
+- **Found in:** the files that list it.
+
+Click **Packages checked** to see which files were read and what wasn't checked. **Export report**
+saves everything as JSON.
+
+> **A clean result means that no published advisory matches these versions.** It doesn't prove
+> the code is safe. New malware is often found days after it's published, and bugs nobody has
+> reported aren't listed anywhere. Check again before releases and after changing dependencies.
+
+**What is sent:** ecosystem, package names and versions go to [OSV.dev](https://osv.dev),
+Google's open vulnerability database, and only when you start a check. Your code, file names and
+folder names are not sent. The names of **private packages** (for example
+`@yourcompany/billing` in `package-lock.json`) are package names too, so they are sent. That lets
+ByteCheck notice if someone publishes malware under the same name, but avoid the check if
+the names themselves are confidential.
+
+## 11. The command-line tool
 
 `bytecheck.exe` uses the same engine as the app.
 
@@ -278,6 +346,11 @@ bytecheck explain heur.double_extension       # explain one rule
 bytecheck defender "C:\path\file.exe"         # Microsoft Defender second opinion
 bytecheck rules                               # loaded rules and where to add more
 bytecheck selftest                            # create the harmless test file
+
+bytecheck deps                                # check the libraries of the project in this folder
+bytecheck deps "D:\code\shop"                  # a project folder, or a single lockfile
+bytecheck deps --explain                      # every advisory, plus what it means
+bytecheck deps --json report.json             # save the full report
 
 bytecheck quarantine list
 bytecheck quarantine add "C:\path\file.exe"
@@ -303,7 +376,22 @@ bytecheck quarantine purge <id>
 
 Press **Ctrl+C** during a scan to stop it cleanly and see partial results.
 
-## 11. Troubleshooting and FAQ
+**All `deps` options:**
+
+| Option | Meaning |
+|---|---|
+| `PATH` | Project folder or lockfile; omit for the current folder |
+| `--no-dev` | Leave out development-only packages |
+| `--no-notices` | Hide notices (unmaintained or unsound packages) |
+| `--fail-on LEVEL` | Exit with code 1 if a vulnerable package is at least `low`/`medium`/`high`/`critical` (default `low`), or never (`none`). Malicious packages always count. Vulnerabilities without a severity rating count from `low` but not from `medium` |
+| `--explain` | Print every advisory and the plain-language explanation |
+| `--json FILE` | Write the full report as JSON; `--json -` prints only the JSON, for scripts |
+
+**Exit codes:** `0` finished; `1` (`deps` only) malicious packages, or vulnerable ones at or above
+`--fail-on`; `2` error. Use `bytecheck deps --fail-on high` in a CI pipeline to fail builds on
+serious problems only.
+
+## 12. Troubleshooting and FAQ
 
 **"The file is in use by a running program."**
 The program that owns the file is running. Close it (check the system tray), or restart Windows
@@ -344,10 +432,32 @@ disguised as documents. Use Quick scan day to day, and Full scan occasionally.
 It shouldn't: ByteCheck skips its own program file and its built-in rules are written so they
 can't match ByteCheck's own code. If it happens, please report it.
 
-## 12. Privacy and where ByteCheck keeps its data
+**The library check says "No lockfiles or Python environments".**
+Pick the project's own folder (the one with `package.json`, `pyproject.toml`, `Cargo.toml` and so
+on) and make sure a lockfile exists. A bare `package.json` or `pyproject.toml` lists ranges, not
+exact versions, so it can't be checked.
 
-ByteCheck **never connects to the internet**. Scans, explanations, quarantine and reports stay
-on your PC. Digital-signature checks use only what Windows already has cached.
+**The library check can't reach OSV.dev.**
+It needs internet access to `api.osv.dev` over HTTPS. Behind a company proxy that inspects TLS,
+ByteCheck uses the certificates Windows trusts, so it works if your browser does. The other
+features don't need the network.
+
+**The suggested update is a big jump (for example Django 3.2 → 5.2).**
+The version shown fixes *every* known issue. Older release lines often stop getting fixes, so
+the only fully fixed version can be a major upgrade. Each advisory lists the version that fixes
+that issue alone. Use those if you need a smaller step now, and plan the bigger upgrade.
+
+**A Rust package is flagged but I don't build for that platform.**
+`Cargo.lock` lists the dependencies for every platform, including Linux- and macOS-only
+crates. Run the `cargo tree --target all -i <name>` command shown to see why it's there; if only
+another platform uses it, the risk to your Windows build is low.
+
+## 13. Privacy and where ByteCheck keeps its data
+
+Scans, explanations, quarantine and reports **never use the network** and stay on your PC.
+Digital-signature checks use only what Windows already has cached. The one exception is the
+**library check**, and only when you start one: it sends package names, versions and ecosystem
+to OSV.dev ([details](#10-checking-a-projects-code-libraries)).
 
 | Data | Location |
 |---|---|
@@ -355,6 +465,7 @@ on your PC. Digital-signature checks use only what Windows already has cached.
 | Your extra YARA rules | `%LOCALAPPDATA%\ByteCheck\rules\` |
 | Your hash lists | `%LOCALAPPDATA%\ByteCheck\hashes\` |
 | Ignored items | `%LOCALAPPDATA%\ByteCheck\allowlist.json` |
+| Cached OSV.dev advisories (safe to delete) | `%LOCALAPPDATA%\ByteCheck\osv-cache\` |
 | Exported reports | Wherever you save them |
 
 **Removing ByteCheck:** first **restore** anything in Quarantine that you want back, because
